@@ -127,6 +127,43 @@ def test_build_metal_geometry_buffers_reuses_geometry_for_max_edge():
         np.testing.assert_array_equal(getattr(buffers, name), getattr(reference, name))
 
 
+@pytest.mark.parametrize("include_max_edge", [False, True])
+def test_valid_float32_geometry_retains_frozen_buffer_bytes(include_max_edge):
+    # Accepted non-axis-aligned geometry, frozen from the pre-change exporter.
+    # A shared arithmetic change in both builder paths must still be detected.
+    vertices = np.array([
+        [0.125, 1.25, 0.25, 0.5],
+        [0.25, 0.375, 1.5, 0.125],
+        [0.5, 0.75, 0.875, 1.625],
+    ])
+    grid = _mock_grid(vertices)
+    builder = (
+        _build_metal_geometry_buffers_with_max_edge
+        if include_max_edge else build_metal_geometry_buffers
+    )
+    result = builder(grid, [1, 2], _mock_p1(), _mock_dp0())
+    buffers = result[0] if include_max_edge else result
+    for field, expected in (
+        ("vertices_3xn_f32", [
+            [1040187392, 1067450368, 1048576000, 1056964608],
+            [1048576000, 1052770304, 1069547520, 1040187392],
+            [1056964608, 1061158912, 1063256064, 1070596096],
+        ]),
+        ("triangle_areas_f32", [1060896071, 1061425068]),
+        ("triangle_normals_3xm_f32", [
+            [3191419828, 1064492265],
+            [3196595596, 0],
+            [1064461710, 3198281883],
+        ]),
+    ):
+        np.testing.assert_array_equal(
+            getattr(buffers, field).view(np.uint32), np.array(expected, dtype=np.uint32)
+        )
+    np.testing.assert_array_equal(buffers.triangles_3xm_i32, grid.elements)
+    np.testing.assert_array_equal(buffers.p1_local2global_i32, _mock_p1().local2global)
+    np.testing.assert_array_equal(buffers.physical_tags_i32, [1, 2])
+
+
 def test_build_metal_geometry_buffers_accepts_tag_column_vector():
     buffers = build_metal_geometry_buffers(
         _mock_grid(),
@@ -221,6 +258,35 @@ def test_build_metal_geometry_buffers_rejects_zero_area_triangle():
             _mock_p1(np.array([[0, 1, 2]], dtype=np.int32)),
             _mock_dp0(1),
         )
+
+
+@pytest.mark.parametrize("include_max_edge", [False, True])
+@pytest.mark.parametrize(
+    ("vertices", "message"),
+    [
+        ([[1e8, 1e8 + 1, 1e8], [1, 1, 2], [1, 1, 1]], "triangle 0.*float32"),
+        ([[1, 2, 3], [1, 2 + 1e-8, 3], [0, 0, 0]], "triangle 0.*float32"),
+        ([[0, 1e20, 0], [0, 0, 1e20], [0, 0, 0]], "triangle 0.*float32"),
+        ([[0, 1e40, 0], [0, 0, 1e40], [0, 0, 0]], "vertices.*float32"),
+    ],
+    ids=["rounded-edge", "rounded-collinear", "area-overflow", "coordinate-overflow"],
+)
+def test_geometry_rejects_invalid_float32_export(vertices, message, include_max_edge):
+    builder = (
+        _build_metal_geometry_buffers_with_max_edge
+        if include_max_edge else build_metal_geometry_buffers
+    )
+    with pytest.raises(MetalGeometryError, match=message) as excinfo:
+        builder(
+            _mock_grid(
+                np.array(vertices, dtype=np.float64),
+                np.array([[0], [1], [2]], dtype=np.int32),
+            ),
+            np.array([1], dtype=np.int32),
+            _mock_p1(np.array([[0, 1, 2]], dtype=np.int32)),
+            _mock_dp0(1),
+        )
+    assert any(word in str(excinfo.value).lower() for word in ("rescale", "translate", "remesh"))
 
 
 def test_build_metal_geometry_buffers_rejects_dp0_count_mismatch():

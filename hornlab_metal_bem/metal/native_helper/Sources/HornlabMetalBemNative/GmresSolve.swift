@@ -93,15 +93,25 @@ struct BlockJacobiPreconditioner {
             for (local, global) in block.enumerated() {
                 rhs[local] = LapackComplex(r: re[global], i: im[global])
             }
-            var factored = factors[b]
-            var piv = pivots[b]
             var trans = Int8(78)  // 'N'
             var mm = LapackInt(m)
             var nrhs = LapackInt(1)
             var lda = LapackInt(m)
             var ldb = LapackInt(m)
             var info = LapackInt(0)
-            lapack_cgetrs(&trans, &mm, &nrhs, &factored, &lda, &piv, &rhs, &ldb, &info)
+            // CGETRS reads A/IPIV without modifying them. Passing temporary
+            // Swift arrays as inout would copy both shared buffers on every
+            // application; borrow the stored factors for this call instead.
+            factors[b].withUnsafeBufferPointer { factored in
+                pivots[b].withUnsafeBufferPointer { piv in
+                    lapack_cgetrs(
+                        &trans, &mm, &nrhs,
+                        UnsafeMutablePointer(mutating: factored.baseAddress!), &lda,
+                        UnsafeMutablePointer(mutating: piv.baseAddress!),
+                        &rhs, &ldb, &info
+                    )
+                }
+            }
             if info != 0 { continue }
             for (local, global) in block.enumerated() {
                 outRe[global] = rhs[local].r
@@ -306,9 +316,20 @@ func gmresSolve(
 
     let preconditionedRhs = preconditioner.apply(re: bRe, im: bIm)
     let referenceNorm = norm2(preconditionedRhs.re, preconditionedRhs.im)
-    if referenceNorm == 0 || !referenceNorm.isFinite {
+    if referenceNorm == 0 {
+        // The preconditioner can underflow a nonzero RHS to zero. Only an
+        // actually zero RHS makes the initial zero solution exact.
+        let zeroRhs = bRe.allSatisfy { $0 == 0 } && bIm.allSatisfy { $0 == 0 }
         return GmresRun(xRe: xRe, xIm: xIm, iterations: 0,
-                        relativeResidual: 0, backwardError: 0, converged: true)
+                        relativeResidual: zeroRhs ? 0 : 1,
+                        backwardError: zeroRhs ? 0 : 1, converged: zeroRhs)
+    }
+    if !referenceNorm.isFinite {
+        // NaN/Inf (including overflow inside the preconditioner) must reach
+        // the caller's non-convergence error, never masquerade as silence.
+        return GmresRun(xRe: xRe, xIm: xIm, iterations: 0,
+                        relativeResidual: .infinity, backwardError: .infinity,
+                        converged: false)
     }
 
     var total = 0

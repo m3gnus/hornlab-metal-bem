@@ -162,6 +162,14 @@ def _build_metal_geometry_buffers(
     plane_snap_tolerance = _plane_snap_tolerance(input_vertices_f64)
     vertices_f64 = input_vertices_f64.copy()
     vertices_f64[np.abs(vertices_f64) <= plane_snap_tolerance] = 0.0
+    with np.errstate(over="ignore"):
+        vertices_f32 = np.ascontiguousarray(vertices_f64, dtype=np.float32)
+    if not np.all(np.isfinite(vertices_f32)):
+        component, vertex = np.argwhere(~np.isfinite(vertices_f32))[0]
+        raise MetalGeometryError(
+            f"grid.vertices vertex {vertex} component {component} overflows float32; "
+            "rescale the mesh to metres and translate it closer to the origin"
+        )
     triangles_i32 = _require_triangles_3xm(grid, vertices_f64.shape[1])
     n_triangles = int(triangles_i32.shape[1])
 
@@ -194,7 +202,7 @@ def _build_metal_geometry_buffers(
 
     return (
         MetalGeometryBuffers(
-            vertices_3xn_f32=np.ascontiguousarray(vertices_f64, dtype=np.float32),
+            vertices_3xn_f32=vertices_f32,
             triangles_3xm_i32=np.ascontiguousarray(triangles_i32, dtype=np.int32),
             physical_tags_i32=physical_tags_i32,
             p1_local2global_i32=p1_local2global_i32,
@@ -819,8 +827,35 @@ def _areas_normals_from_points(
     areas = 0.5 * twice_area
     if not np.all(np.isfinite(normals_nx3)) or not np.all(np.isfinite(areas)):
         raise MetalGeometryError("triangle areas/normals must be finite")
+
+    with np.errstate(over="ignore", under="ignore"):
+        areas_f32 = np.ascontiguousarray(areas, dtype=np.float32)
+    invalid_area = ~np.isfinite(areas_f32) | (areas_f32 <= 0.0)
+    if np.any(invalid_area):
+        first = int(np.flatnonzero(invalid_area)[0])
+        raise MetalGeometryError(
+            f"grid.elements triangle {first} area is not positive and finite in float32; "
+            "rescale the mesh to metres or remesh the element"
+        )
+
+    # Check the coordinates the kernels actually receive, without recomputing
+    # exported areas or normals: doing so would move existing solve results.
+    # Widen after rounding so the validation cross product cannot overflow or
+    # underflow merely because the device coordinates are float32.
+    device_p0, device_p1, device_p2 = (
+        points.astype(np.float32).astype(np.float64) for points in (p0, p1, p2)
+    )
+    collapsed = np.all(
+        np.cross(device_p1 - device_p0, device_p2 - device_p0) == 0.0, axis=1
+    )
+    if np.any(collapsed):
+        first = int(np.flatnonzero(collapsed)[0])
+        raise MetalGeometryError(
+            f"grid.elements triangle {first} has zero area after float32 coordinate rounding; "
+            "translate the mesh closer to the origin or remesh the element"
+        )
     return (
-        np.ascontiguousarray(areas, dtype=np.float32),
+        areas_f32,
         np.ascontiguousarray(normals_nx3.T, dtype=np.float32),
     )
 
