@@ -1268,6 +1268,52 @@ def test_validate_session_with_compiled_helper_does_not_require_swift(
     assert calls[1][3] == str(result_path)
 
 
+@pytest.mark.parametrize("preflight", [False, True])
+def test_source_only_session_matches_prebuilt_geometry(monkeypatch, tmp_path, preflight):
+    binary = _write_native_package_binary(tmp_path)
+    sources = tmp_path / "native_helper" / "Sources" / "HornlabMetalBemNative"
+    sources.mkdir(parents=True)
+    (sources / "main.swift").write_text("// packaged source\n")
+    monkeypatch.setattr(native.platform, "system", lambda: "Darwin")
+    monkeypatch.setattr(native.platform, "machine", lambda: "arm64")
+    monkeypatch.delenv("HORNLAB_METAL_BEM_NATIVE", raising=False)
+    config = MetalNativeRuntimeConfig(backend_dir=tmp_path, swift_executable="test-swift")
+    builds = []
+
+    def fake_run(command, **kwargs):
+        if command[1] == "build":
+            builds.append(command)
+            binary.write_text("#!/bin/sh\n")
+        else:
+            assert command == [str(binary), "--smoke"]
+        return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+    monkeypatch.setattr(native, "_run_native_command", fake_run)
+
+    def create(work_dir, status=None):
+        with MetalNativeStandardSession.create_session(
+            geometry_buffers=_tiny_geometry_buffers(), runtime_config=config,
+            runtime_status=status, work_dir=work_dir, session_id="same-design",
+        ) as session:
+            assert session.info.runtime_status.helper_executable_path == binary
+            return {
+                path.relative_to(work_dir): path.read_bytes()
+                for path in work_dir.rglob("*") if path.is_file()
+            }
+
+    prebuilt = create(tmp_path / "prebuilt")
+    assert not builds
+    binary.unlink()
+    status = discover_native_runtime(config) if preflight else None
+    if preflight:
+        assert status.available
+        assert status.helper_executable_path is None
+        assert not builds
+    prepared = create(tmp_path / "prepared", status)
+    assert len(builds) == 1
+    assert prepared == prebuilt
+
+
 def test_native_standard_session_writes_manifest_and_validates(
     monkeypatch,
     tmp_path,

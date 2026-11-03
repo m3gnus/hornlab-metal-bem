@@ -40,12 +40,24 @@ _NATIVE_HELPER_BUILD_REQUIRED = (
 
 def _stop_native_process(process: subprocess.Popen, *, graceful: bool = False) -> None:
     """Stop only the private process group created for this helper execution."""
-    if os.name == "posix":
+    running = process.poll() is None
+    pgid = getattr(process, "_native_pgid", None)
+    if not running and pgid is None:
+        return
+    if os.name == "posix" and pgid is not None:
         try:
-            os.killpg(process.pid, signal.SIGTERM if graceful else signal.SIGKILL)
+            if not running:
+                # The leader can exit while descendants still hold its pipes.
+                # Probe the recorded group before signalling those descendants.
+                os.killpg(pgid, 0)
+            os.killpg(pgid, signal.SIGTERM if graceful else signal.SIGKILL)
         except ProcessLookupError:
             pass
-    elif process.poll() is None:
+        except PermissionError:
+            # macOS can report EPERM for a group that disappeared after poll().
+            if process.poll() is None:
+                raise
+    elif running:
         (process.terminate if graceful else process.kill)()
     try:
         process.wait(timeout=10.0 if graceful else None)
@@ -58,6 +70,10 @@ def _native_helper_process(command: list[str], **kwargs: Any):
     # Launch the resolved executable directly. The old Foundation/SwiftPM
     # fallback could create child process groups that escaped this ownership.
     with subprocess.Popen(command, start_new_session=os.name == "posix", **kwargs) as process:
+        if os.name == "posix":
+            # start_new_session makes this PID the PGID, even if it exits before
+            # an os.getpgid() lookup could record it.
+            process._native_pgid = process.pid
         try:
             yield process
         finally:
@@ -231,7 +247,10 @@ def discover_native_runtime(
     elif not is_apple_silicon:
         reasons.append("Native Metal helper requires Apple Silicon macOS.")
 
-    if helper_executable_path is None:
+    can_prepare_helper = swift_path is not None and _native_package_sources_present(
+        native_package_dir, config.native_binary_name,
+    )
+    if helper_executable_path is None and not can_prepare_helper:
         reasons.append(_NATIVE_HELPER_BUILD_REQUIRED)
 
     if not helper_assets_present:
@@ -260,6 +279,10 @@ def discover_native_runtime(
         reasons=tuple(reasons),
     )
     if run_smoke_test and status.available:
+        try:
+            status = _prepare_native_helper(status, config)
+        except RuntimeError as exc:
+            return replace(status, available=False, reasons=(*status.reasons, str(exc)))
         smoke_test_ok, smoke_test_error = _run_native_smoke_test(
             status, timeout_s=config.smoke_timeout_s,
         )
@@ -422,6 +445,7 @@ class MetalNativeStandardSession:
                 "Swift/Metal native helper is unavailable for session creation: "
                 + "; ".join(status.unavailable_reasons)
             )
+        status = _prepare_native_helper(status, runtime_config or MetalNativeRuntimeConfig())
 
         if geometry_buffers is None:
             if grid is None or physical_tags is None or p1_space is None:
@@ -2017,6 +2041,48 @@ def _find_helper_executable(
             return candidate, "swift-package"
 
     return None, None
+
+
+def _native_package_sources_present(package_dir: Path, binary_name: str) -> bool:
+    return (package_dir / "Package.swift").is_file() and any(
+        (package_dir / "Sources" / binary_name).rglob("*.swift")
+    )
+
+
+def _prepare_native_helper(
+    status: MetalNativeRuntimeStatus,
+    config: MetalNativeRuntimeConfig,
+) -> MetalNativeRuntimeStatus:
+    """Build source-only installs under our process owner, then select the binary."""
+    if status.helper_executable_path is not None:
+        return status
+    helper, source = _find_helper_executable(config, status.native_package_dir)
+    if helper is None:
+        if not status.is_apple_silicon or status.swift_path is None or not _native_package_sources_present(
+            status.native_package_dir, config.native_binary_name,
+        ):
+            raise RuntimeError(_NATIVE_HELPER_BUILD_REQUIRED)
+        # The old `swift run` source fallback used SwiftPM's default debug
+        # configuration. Prepare that same product, with no solver invocation
+        # hidden behind SwiftPM or the Foundation script launcher.
+        command = [
+            status.swift_path, "build", "--package-path", str(status.native_package_dir),
+            "-c", "debug", "--product", config.native_binary_name, "--jobs", "1",
+            "--disable-automatic-resolution",
+        ]
+        try:
+            result = _run_native_command(
+                command, cwd=status.backend_dir, timeout=config.operation_timeout_s,
+            )
+            if result.returncode != 0:
+                detail = (result.stderr or result.stdout).strip()
+                raise RuntimeError(detail or f"Swift build exited with {result.returncode}")
+            helper, source = _find_helper_executable(config, status.native_package_dir)
+            if helper is None:
+                raise RuntimeError("Swift build completed without writing the native helper executable")
+        except (OSError, subprocess.TimeoutExpired, RuntimeError) as exc:
+            raise RuntimeError(f"Failed to prepare the native helper: {exc}. {_NATIVE_HELPER_BUILD_REQUIRED}") from exc
+    return replace(status, helper_executable_path=helper, helper_source=source)
 
 
 def _native_helper_command(
