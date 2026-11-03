@@ -118,6 +118,7 @@ def evaluate_exterior_from_traces(
     points_xyz: NDArray[Any],
     *,
     symmetry_plane: str | None = None,
+    symmetry_complete_images: bool = False,
     ground_plane: str | None = None,
     ground_plane_min_clearance_m: float = 0.0,
     check_open_edges: bool = True,
@@ -141,6 +142,10 @@ def evaluate_exterior_from_traces(
     symmetry_plane:
         The solve's native symmetry plane: ``None``, ``"yz"``, ``"xz"``,
         ``"xy"``, or ``"yz+xz"``.
+    symmetry_complete_images:
+        Pass ``result.config.native_symmetry_complete_images``. When true,
+        accept a complete body away from its image plane, as in the solve.
+        The default retains the reduced-mesh plane-contact requirement.
     ground_plane:
         The solve's rigid half-space plane: ``None``, ``"xy"``, ``"yz"``, or
         ``"xz"``. Pass whichever of these two the solve used -- they are
@@ -213,6 +218,7 @@ def evaluate_exterior_from_traces(
         ground_plane=ground_plane,
         ground_plane_min_clearance_m=ground_plane_min_clearance_m,
         check_open_edges=check_open_edges,
+        require_plane_contact=not symmetry_complete_images,
         runtime_status=runtime,
         extra_env=_native_field_env_overrides(),
     ) as session:

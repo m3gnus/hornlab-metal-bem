@@ -1010,6 +1010,9 @@ def test_mixed_real_and_complex_k_batch_checks_ack_per_case(
         for case in payload["cases"]:
             case_result = {
                 **_minimal_dense_solve_field_case(),
+                "session_id": payload["session_id"],
+                "batch_id": payload["batch_id"],
+                "case_id": case["case_id"],
                 "frequency_hz": case["frequency_hz"],
                 "observation_pressure_real_f32": case["outputs"][
                     "observation_pressure_real_f32"
@@ -1117,7 +1120,7 @@ def test_native_discovery_prefers_compiled_package_helper_without_swift(
         calls.append(command)
         return native.subprocess.CompletedProcess(command, 0, "ok\n", "")
 
-    monkeypatch.setattr(native.subprocess, "run", fake_run)
+    monkeypatch.setattr(native, "_run_native_command", fake_run)
 
     status = discover_native_runtime(
         MetalNativeRuntimeConfig(backend_dir=tmp_path),
@@ -1145,7 +1148,7 @@ def test_native_discovery_can_run_smoke_test(monkeypatch, tmp_path):
         calls.append(command)
         return native.subprocess.CompletedProcess(command, 0, "ok\n", "")
 
-    monkeypatch.setattr(native.subprocess, "run", fake_run)
+    monkeypatch.setattr(native, "_run_native_command", fake_run)
 
     status = discover_native_runtime(
         MetalNativeRuntimeConfig(backend_dir=tmp_path),
@@ -1172,7 +1175,7 @@ def test_native_discovery_reports_failed_smoke_test(monkeypatch, tmp_path):
             "Metal device unavailable\n",
         )
 
-    monkeypatch.setattr(native.subprocess, "run", fake_run)
+    monkeypatch.setattr(native, "_run_native_command", fake_run)
 
     status = discover_native_runtime(
         MetalNativeRuntimeConfig(backend_dir=tmp_path),
@@ -1214,7 +1217,7 @@ def test_validate_session_with_native_helper_invokes_swift(monkeypatch, tmp_path
         )
         return SimpleNamespace(returncode=0, stdout="", stderr="")
 
-    monkeypatch.setattr(native.subprocess, "run", fake_run)
+    monkeypatch.setattr(native, "_run_native_command", fake_run)
 
     result = validate_session_with_native_helper(
         session_manifest,
@@ -1261,7 +1264,7 @@ def test_validate_session_with_compiled_helper_does_not_require_swift(
         )
         return SimpleNamespace(returncode=0, stdout="", stderr="")
 
-    monkeypatch.setattr(native.subprocess, "run", fake_run)
+    monkeypatch.setattr(native, "_run_native_command", fake_run)
 
     result = validate_session_with_native_helper(
         session_manifest,
@@ -1303,7 +1306,7 @@ def test_native_standard_session_writes_manifest_and_validates(
         )
         return SimpleNamespace(returncode=0, stdout="", stderr="")
 
-    monkeypatch.setattr(native.subprocess, "run", fake_run)
+    monkeypatch.setattr(native, "_run_native_command", fake_run)
 
     grid = SimpleNamespace(
         vertices=np.array(
@@ -1367,7 +1370,7 @@ def test_native_symmetry_manifest_and_half_domain_guard(monkeypatch, tmp_path):
         )
         return SimpleNamespace(returncode=0, stdout="", stderr="")
 
-    monkeypatch.setattr(native.subprocess, "run", fake_run)
+    monkeypatch.setattr(native, "_run_native_command", fake_run)
 
     session = MetalNativeStandardSession.create_session(
         geometry_buffers=_tiny_yz_half_buffers(),
@@ -1498,7 +1501,7 @@ def test_native_standard_session_invokes_swift_assembly(monkeypatch, tmp_path):
             return SimpleNamespace(returncode=0, stdout="", stderr="")
         raise AssertionError(command)
 
-    monkeypatch.setattr(native.subprocess, "run", fake_run)
+    monkeypatch.setattr(native, "_run_native_command", fake_run)
 
     grid = SimpleNamespace(
         vertices=np.array(
@@ -1605,7 +1608,7 @@ def test_native_standard_session_invokes_swift_batch_assembly(monkeypatch, tmp_p
             return SimpleNamespace(returncode=0, stdout="", stderr="")
         raise AssertionError(command)
 
-    monkeypatch.setattr(native.subprocess, "run", fake_run)
+    monkeypatch.setattr(native, "_run_native_command", fake_run)
 
     session = MetalNativeStandardSession.create_session(
         geometry_buffers=_tiny_geometry_buffers(),
@@ -3902,8 +3905,9 @@ def test_native_executable_streams_per_case_results(monkeypatch, tmp_path):
             tmp_path
             / "native-streamed-case-results-session"
             / "streamed-batch"
-            / "case-results"
         )
+        (execution_dir,) = case_dir.iterdir()
+        case_dir = execution_dir / "case-results"
         case_files = sorted(path.name for path in case_dir.glob("case-*.json"))
         assert case_files == ["case-0000.json", "case-0001.json", "case-0002.json"]
         for solved, reference in zip(streamed, oneshot):
@@ -3919,9 +3923,7 @@ def test_native_executable_streams_per_case_results(monkeypatch, tmp_path):
             assert "batch" in reference.diagnostics
         result = json.loads(
             (
-                tmp_path
-                / "native-streamed-case-results-session"
-                / "streamed-batch"
+                execution_dir
                 / "assembly-solve-field-batch-result.json"
             ).read_text(encoding="utf-8")
         )
