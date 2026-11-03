@@ -1,13 +1,10 @@
 """Discovery and execution for the native Swift/Metal helper."""
 from __future__ import annotations
 
-from contextlib import contextmanager
-from dataclasses import dataclass
 import hashlib
 import json
 import logging
 import os
-from pathlib import Path
 import platform
 import shutil
 import signal
@@ -15,6 +12,9 @@ import subprocess
 import tempfile
 import time
 import warnings
+from contextlib import contextmanager
+from dataclasses import dataclass, replace
+from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
@@ -30,6 +30,12 @@ _DEFAULT_NATIVE_ENTRYPOINT = "HornlabMetalBemNative.swift"
 _DEFAULT_NATIVE_PACKAGE_DIR = "native_helper"
 _DEFAULT_NATIVE_BINARY_NAME = "HornlabMetalBemNative"
 _DEFAULT_SMOKE_TIMEOUT_S = 20.0
+_NATIVE_HELPER_BUILD_REQUIRED = (
+    "Native helper executable not found. Build the native helper with "
+    "`swift build -c release` in hornlab_metal_bem/metal/native_helper before "
+    "starting native operations, or select a prebuilt helper with "
+    "HORNLAB_METAL_BEM_NATIVE or helper_executable."
+)
 
 
 def _stop_native_process(process: subprocess.Popen, *, graceful: bool = False) -> None:
@@ -49,9 +55,8 @@ def _stop_native_process(process: subprocess.Popen, *, graceful: bool = False) -
 
 @contextmanager
 def _native_helper_process(command: list[str], **kwargs: Any):
-    # The source fallback launches `swift run`, which may launch compilers and
-    # the solver. Its whole private group belongs to this invocation, even if
-    # the launcher exits before its descendants.
+    # Launch the resolved executable directly. The old Foundation/SwiftPM
+    # fallback could create child process groups that escaped this ownership.
     with subprocess.Popen(command, start_new_session=os.name == "posix", **kwargs) as process:
         try:
             yield process
@@ -226,11 +231,8 @@ def discover_native_runtime(
     elif not is_apple_silicon:
         reasons.append("Native Metal helper requires Apple Silicon macOS.")
 
-    if helper_executable_path is None and swift_path is None:
-        reasons.append(
-            "Native helper executable not found and Swift executable not found "
-            f"via {config.swift_env_var} or PATH."
-        )
+    if helper_executable_path is None:
+        reasons.append(_NATIVE_HELPER_BUILD_REQUIRED)
 
     if not helper_assets_present:
         reasons.append(
@@ -238,26 +240,7 @@ def discover_native_runtime(
             f"{backend_dir}."
         )
 
-    smoke_test_ran = False
-    smoke_test_ok = False
-    smoke_test_error: str | None = None
-    if run_smoke_test and not reasons and (
-        helper_executable_path is not None or swift_path is not None
-    ):
-        smoke_test_ran = True
-        smoke_test_ok, smoke_test_error = _run_native_smoke_test(
-            helper_executable_path,
-            swift_path,
-            native_entrypoint,
-            timeout_s=config.smoke_timeout_s,
-        )
-        if not smoke_test_ok:
-            reasons.append(
-                "Packaged Swift/Metal helper smoke test failed"
-                + (f": {smoke_test_error}" if smoke_test_error else ".")
-            )
-
-    return MetalNativeRuntimeStatus(
+    status = MetalNativeRuntimeStatus(
         available=not reasons,
         platform_system=system,
         platform_machine=machine,
@@ -271,11 +254,29 @@ def discover_native_runtime(
         native_entrypoint=native_entrypoint,
         native_package_dir=native_package_dir,
         helper_assets_present=helper_assets_present,
-        smoke_test_ran=smoke_test_ran,
-        smoke_test_ok=smoke_test_ok,
-        smoke_test_error=smoke_test_error,
+        smoke_test_ran=False,
+        smoke_test_ok=False,
+        smoke_test_error=None,
         reasons=tuple(reasons),
     )
+    if run_smoke_test and status.available:
+        smoke_test_ok, smoke_test_error = _run_native_smoke_test(
+            status, timeout_s=config.smoke_timeout_s,
+        )
+        if not smoke_test_ok:
+            reasons.append(
+                "Packaged Swift/Metal helper smoke test failed"
+                + (f": {smoke_test_error}" if smoke_test_error else ".")
+            )
+        status = replace(
+            status,
+            available=not reasons,
+            smoke_test_ran=True,
+            smoke_test_ok=smoke_test_ok,
+            smoke_test_error=smoke_test_error,
+            reasons=tuple(reasons),
+        )
+    return status
 
 
 def assert_native_runtime_available(
@@ -2022,32 +2023,23 @@ def _native_helper_command(
     status: MetalNativeRuntimeStatus,
     *args: str,
 ) -> list[str]:
-    if status.helper_executable_path is not None:
-        return [str(status.helper_executable_path), *args]
-    if status.swift_path is None:
-        raise RuntimeError("Swift executable is unavailable for helper script fallback")
-    return [status.swift_path, str(status.native_entrypoint), *args]
+    if status.helper_executable_path is None:
+        raise RuntimeError(_NATIVE_HELPER_BUILD_REQUIRED)
+    return [str(status.helper_executable_path), *args]
 
 
 def _run_native_smoke_test(
-    helper_executable_path: Path | None,
-    swift_path: str | None,
-    native_entrypoint: Path,
+    status: MetalNativeRuntimeStatus,
     *,
     timeout_s: float,
 ) -> tuple[bool, str | None]:
-    command = (
-        [str(helper_executable_path), "--smoke"]
-        if helper_executable_path is not None
-        else [str(swift_path), str(native_entrypoint), "--smoke"]
-    )
     try:
         result = _run_native_command(
-            command,
-            cwd=native_entrypoint.parent,
+            _native_helper_command(status, "--smoke"),
+            cwd=status.native_entrypoint.parent,
             timeout=timeout_s,
         )
-    except (OSError, subprocess.TimeoutExpired) as exc:
+    except (RuntimeError, OSError, subprocess.TimeoutExpired) as exc:
         return False, str(exc)
 
     if result.returncode == 0:

@@ -170,8 +170,13 @@ final batch manifest after the process exits.
    `metal/native_helper/.build/release/HornlabMetalBemNative`
 4. compiled SwiftPM helper at
    `metal/native_helper/.build/debug/HornlabMetalBemNative`
-5. Swift script fallback through `HORNLAB_METAL_BEM_SWIFT` or `swift` on
-   `PATH`, invoking `metal/HornlabMetalBemNative.swift`
+
+Native operations and smoke tests execute the selected binary directly. Source-only
+installations must build the helper first (`swift build -c release` in
+`hornlab_metal_bem/metal/native_helper`) or select a prebuilt executable with
+`HORNLAB_METAL_BEM_NATIVE`. They no longer invoke the Swift script/SwiftPM fallback
+during an operation: Foundation and build tools can launch separate process groups
+that escape the operation's cancellation and timeout cleanup.
 
 Runtime availability also requires Apple Silicon macOS, packaged helper assets,
 and, when requested, a successful `--smoke` run that creates a Metal device.
