@@ -253,9 +253,11 @@ The native Metal package supports standard Neumann solves by default. It also
 exposes experimental opt-in `formulation="complex_k"` and
 `impedance_sources={tag: beta}` Robin admittance support, plus
 `formulation="burton_miller"` for prescribed-Neumann exterior solves.
-Burton-Miller refuses Robin boundaries, CHIEF points, ground planes and
-coupled infinite baffle. Legacy OpenCL/Bempp fallback configuration is not
-exposed.
+Burton-Miller refuses Robin boundaries, CHIEF points and coupled infinite
+baffle. Ground images additionally require `experimental_bm_ground=True`,
+which defaults off and remains pending numerical qualification against BEAT;
+see [the qualification plan](docs/bm-ground-qualification.md). Legacy
+OpenCL/Bempp fallback configuration is not exposed.
 
 Use `solve_frequencies(mesh, frequencies_hz, config=None)` when frequency order
 comes from the caller instead of a generated sweep.
@@ -273,6 +275,12 @@ the default pipelined corrected/optimized assembly path; when
 `on_frequency_result` is set, each callback entry includes a `source_results`
 list with one per-source log entry. The reference/parity debug modes stay
 single-source.
+
+Burton-Miller accepts a single source through this entry point. Two or more
+independent BM sources are refused before mesh loading or native discovery.
+Use sequential `solve_frequencies` calls, setting each `velocity_sources` dict
+and the same `frame_override`, to retain the independent response columns;
+`standard` and `complex_k` support shared-factorization batches.
 
 ## Capability Handshake
 

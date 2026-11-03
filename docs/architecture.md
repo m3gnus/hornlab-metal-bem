@@ -73,9 +73,14 @@ once per session. The helper refuses only faces that share no vertex yet lie
 within 1e-6 of their size (the surface touches, intersects or coincides with
 itself); single assembly and batches both refuse coupled infinite-baffle
 sessions. The config still
-refuses coupled infinite-baffle, Robin/impedance, ground-plane and CHIEF
-combinations. The default remains `standard`; native BM
-is opt-in and evaluates the exterior field with real k.
+refuses coupled infinite-baffle, Robin/impedance and CHIEF combinations.
+Ground images require the default-off `experimental_bm_ground=True` option;
+the image-method derivation is in `SolveConfig` and the pending numerical
+qualification is specified in [the ground plan](bm-ground-qualification.md).
+Multiple independent BM sources in one batch are refused at both Python
+entry points before setup; one source keeps the supported single-source route.
+The default remains `standard`; native BM is opt-in and evaluates the exterior
+field with real k.
 
 `solve(mesh, config=None)` and `solve_frequencies(mesh, frequencies_hz,
 config=None)` share the same execution flow:
@@ -111,10 +116,14 @@ config=None)` share the same execution flow:
    observation planes and angles, computes normalized directivity, accumulates
    timing/log metadata and native diagnostics, and returns `SolveResult`.
 
-`evaluate_exterior_from_traces()` rebuilds the same native geometry/session
-state and evaluates one retained `(pressure_p1, neumann_dp0)` pair at arbitrary
-`(N, 3)` exterior points. It selects optimized field mode through per-process
-environment overrides and gives every helper invocation a unique operation id.
+`evaluate_exterior_from_traces()` reuses immutable geometry buffers on the
+retained `LoadedMesh` and evaluates one `(pressure_p1, neumann_dp0)` pair at
+arbitrary `(N, 3)` exterior points. Content changes invalidate preparation;
+mesh eviction releases it. Symmetry and ground validation still run on each
+call, as do staging and one-shot helper execution. It selects optimized field
+mode through per-process environment overrides and gives every invocation a
+unique operation id. See [the replay lifetime plan](field-replay-plan.md) for
+the separate, unimplemented persistent-helper stage.
 
 `SolveConfig(dense_solve_implementation="gmres")` replaces the direct dense LU
 with block-Jacobi preconditioned GMRES over the same assembled operator. The

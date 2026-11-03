@@ -324,6 +324,26 @@ class ObservationConfig:
 
 @dataclass
 class SolveConfig:
+    r"""Acoustic solve options; experimental BM ground defaults off.
+
+    With ``experimental_bm_ground=True``, a complete body above a rigid
+    plane uses the existing BM image assembly. For reflection R (det R=-1),
+    G_N(x,y)=G(x,y)+G(x,Ry). At the plane the two normal derivatives in x
+    cancel, giving the rigid Neumann condition. Reflect trial positions and
+    outward normals by R, trial surface curls by det(R) R, and leave trial
+    scalar pressure and outward Neumann coefficients unchanged. Thus S, D,
+    K' and H all use the same image sum in
+    (M/2-D+iH/k)p = [-S-i(K'+M10/2)/k]q.
+
+    Jump/mass terms belong to the physical surface once. The helper's
+    symmetry integration weights multiply BOTH sides by the image count,
+    leaving pressure unchanged; they do not make the ground image physical.
+    Surface power and source area are integrated on the supplied body once,
+    using the existing ground accounting (never symmetry-copy scaling).
+    Coplanar ground faces remain forbidden; shared-vertex/edge image pairs
+    use the existing singular rules, disjoint close images the near rules.
+    This option enables an experimental contract, pending BEAT qualification.
+    """
 
     # Frequency sweep
     freq_min_hz: float = 500.0
@@ -453,6 +473,7 @@ class SolveConfig:
     # None (the default) leaves every existing solve bit-for-bit unchanged.
     # Does not currently compose with native_symmetry_plane or aperture_tag.
     ground_plane: GroundPlane | None = None
+    experimental_bm_ground: bool = field(default=False, kw_only=True)
     # Minimum clearance, in metres, required between the mesh and the ground
     # plane when the mesh does not touch it. Purely a guard against a body
     # placed so close to its own image that the fixed-order quadrature between
@@ -659,13 +680,20 @@ class SolveConfig:
                     "ground_plane does not compose with the coupled "
                     "infinite-baffle aperture_tag mode"
                 )
+        if not isinstance(self.experimental_bm_ground, bool):
+            raise ValueError("experimental_bm_ground must be a bool")
         if self.formulation == BIEFormulation.BURTON_MILLER:
             if self.aperture_tag is not None:
                 raise ValueError("burton_miller does not support coupled infinite-baffle solves")
             if self.impedance_sources or self.impedance_source_callback is not None:
                 raise ValueError("burton_miller requires prescribed-Neumann boundaries; Robin/impedance is unsupported")
-            if self.ground_plane is not None:
-                raise ValueError("burton_miller supports exterior full/half/quarter symmetry only")
+            if self.ground_plane is not None and not self.experimental_bm_ground:
+                raise ValueError(
+                    "burton_miller supports exterior full/half/quarter symmetry only "
+                    "by default; ground images require experimental_bm_ground=True "
+                    "(pending BEAT qualification), or use formulation='standard' "
+                    "or 'complex_k' for ground solves"
+                )
             if self.chief_points is not None:
                 raise ValueError("burton_miller does not compose with CHIEF points")
         if not (

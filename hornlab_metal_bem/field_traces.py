@@ -11,7 +11,7 @@ import numpy as np
 from numpy.typing import NDArray
 
 from .config import NATIVE_GROUND_PLANES, NATIVE_SYMMETRY_PLANES
-from .mesh import LoadedMesh, make_pure_function_spaces
+from .mesh import LoadedMesh
 
 
 def _native_field_env_overrides() -> dict[str, str]:
@@ -194,7 +194,7 @@ def evaluate_exterior_from_traces(
     if not np.all(np.isfinite(points)):
         raise ValueError("points_xyz must contain only finite values")
 
-    from .metal.geometry import _build_metal_geometry_buffers_with_max_edge
+    from ._field_geometry import geometry_for_field_replay
     from .metal.native import MetalNativeStandardSession
     from .sweep import _discover_runtime_smoke_cached, _read_complex_f32
 
@@ -204,13 +204,7 @@ def evaluate_exterior_from_traces(
             "Swift/Metal native helper is unavailable: "
             + "; ".join(runtime.unavailable_reasons)
         )
-    p1_space, dp0_space = make_pure_function_spaces(mesh.grid)
-    geometry_buffers, _ = _build_metal_geometry_buffers_with_max_edge(
-        mesh.grid,
-        mesh.physical_tags,
-        p1_space,
-        dp0_space,
-    )
+    geometry_buffers = geometry_for_field_replay(mesh)
     operation_id = f"field-traces-{uuid4().hex}"
     with MetalNativeStandardSession.create_session(
         geometry_buffers=geometry_buffers,

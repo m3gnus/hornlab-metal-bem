@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import logging
 import warnings
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from numbers import Integral
 from pathlib import Path
 
@@ -28,6 +28,11 @@ class LoadedMesh:
     # group.  Keeping this on the loaded artifact lets the public solve API
     # preserve mesh semantics instead of silently routing it as free space.
     coupled_ib_aperture_tag: int | None = None
+    # One immutable replay preparation follows this mesh's existing lifetime.
+    # init=False prevents dataclass replacement from inheriting stale buffers.
+    _field_geometry_cache: object | None = field(
+        default=None, init=False, repr=False, compare=False,
+    )
 
 
 @dataclass(frozen=True)

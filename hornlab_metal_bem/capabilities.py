@@ -116,6 +116,13 @@ def capabilities() -> dict[str, Any]:
     ]
     formulation_refusals = [
         r(
+            "bm_multi_source",
+            "Burton-Miller refuses multiple independent sources in one batch; "
+            "use sequential solve_frequencies calls with the same frame_override, "
+            "or choose standard or complex_k for batched sources.",
+            "formulation",
+        ),
+        r(
             "bm_robin",
             "Burton-Miller refuses Robin impedance data.",
             "impedance_sources",
@@ -127,7 +134,8 @@ def capabilities() -> dict[str, Any]:
         ),
         r(
             "bm_ground",
-            "Burton-Miller refuses ground-plane image assembly.",
+            "Burton-Miller ground images require experimental_bm_ground=True; "
+            "BEAT numerical qualification is pending.",
             "ground_plane",
         ),
         r(
@@ -138,7 +146,12 @@ def capabilities() -> dict[str, Any]:
         r("bm_chief", "Burton-Miller refuses CHIEF points.", "chief_points"),
     ]
     ground_refusals = [
-        r("ground_burton_miller", "Ground images refuse Burton-Miller.", "formulation"),
+        r(
+            "ground_burton_miller",
+            "Ground images with Burton-Miller require experimental_bm_ground=True; "
+            "BEAT numerical qualification is pending.",
+            "formulation",
+        ),
         r(
             "ground_symmetry",
             "Ground images refuse all native symmetry.",

@@ -281,6 +281,9 @@ def solve_multi_source(
     only their own field-evaluation time. If ``config.on_frequency_result`` is
     set, callbacks stream one combined entry per frequency with per-source log
     entries in ``source_results``.
+
+    Burton-Miller supports one source here. For independent BM response
+    columns, call ``solve_frequencies`` sequentially with each source dict.
     """
     if config is None:
         config = native_config()
@@ -289,10 +292,12 @@ def solve_multi_source(
 
     from .sweep import (
         _build_frequency_grid,
+        _validate_multi_source_formulation,
         run_sweep_native_metal_multi_source,
         should_route_native_metal,
     )
 
+    _validate_multi_source_formulation(config, len(sources))
     loaded = _resolve_mesh(mesh, config)
     config = _config_for_loaded_mesh(loaded, config)
     # Frame inference ignores the drive, so the explicit axes are dropped here
