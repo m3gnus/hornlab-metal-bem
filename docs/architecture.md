@@ -305,8 +305,12 @@ interior-resonance conditioning spikes.
 Runtime discovery prefers an explicit helper executable, then
 `HORNLAB_METAL_BEM_NATIVE`, then compiled SwiftPM binaries under
 `metal/native_helper/.build/{release,debug}/HornlabMetalBemNative`. If no helper
-binary is present, it falls back to Swift via `HORNLAB_METAL_BEM_SWIFT` or
-`swift` on `PATH` and the script entrypoint.
+binary is present, source-only installs remain discoverable with Swift via
+`HORNLAB_METAL_BEM_SWIFT` or `swift` on `PATH` and the packaged SwiftPM sources.
+The first smoke test or session creation builds a debug helper as a separate
+preparation step and executes its resolved binary directly. Preparation uses
+the shared process owner and respects `operation_timeout_s` when configured;
+native operations never launch through SwiftPM.
 Release helper builds should use
 `scripts/build_metal_native_release.py --require-metallib`, which precompiles
 the embedded Metal assembly kernels into `regular_assembly.metallib` before

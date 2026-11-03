@@ -7,7 +7,10 @@ import signal
 import sys
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
+from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -30,7 +33,10 @@ def run(op, manifest, payload, result):
     data = json.loads(Path(payload).read_text())
     if data.get("child"):
         child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
-        Path(data["child"]).write_text(str(child.pid))
+        # Publish readiness only after the PID is complete, before cancellation.
+        pid_path = Path(data["child"])
+        pid_path.with_suffix(".tmp").write_text(str(child.pid))
+        pid_path.with_suffix(".tmp").replace(pid_path)
     if data.get("crash"):
         os._exit(17)
     if data.get("hang"):
@@ -214,6 +220,63 @@ def test_cancel_between_event_check_and_exit_poll_is_reported(tmp_path, helper, 
         with pytest.raises(RuntimeError, match="cancelled"):
             request(session, {"hang": True, "child": str(ready)})
         assert session.helper_pid is None
+
+
+@pytest.mark.parametrize("persistent", [False, True])
+@pytest.mark.parametrize("warm", [False, True])
+@pytest.mark.parametrize("phase", ["staging", "result-removal"])
+def test_cancel_before_dispatch_survives_staging(
+    tmp_path, helper, monkeypatch, persistent, warm, phase,
+):
+    reached = threading.Event()
+    resume = threading.Event()
+    launches = []
+    with make_session(tmp_path, helper, persistent=persistent) as session:
+        if warm:
+            request(session, {})
+        session.geometry_payload = SimpleNamespace(p1_dof_count=1, dp0_dof_count=1)
+        real_write = native._write_complex_vector
+        real_unlink = Path.unlink
+        real_command = native._native_helper_command
+
+        def pause():
+            reached.set()
+            assert resume.wait(3), "test did not release staging"
+
+        def write(*args, **kwargs):
+            if phase == "staging" and not reached.is_set():
+                pause()
+            return real_write(*args, **kwargs)
+
+        def unlink(path, *args, **kwargs):
+            if phase == "result-removal" and path.name == "field-result.json" and not reached.is_set():
+                pause()
+            return real_unlink(path, *args, **kwargs)
+
+        def command(*args):
+            launches.append(args)
+            return real_command(*args)
+
+        monkeypatch.setattr(native, "_write_complex_vector", write)
+        monkeypatch.setattr(Path, "unlink", unlink)
+        monkeypatch.setattr(native, "_native_helper_command", command)
+
+        with ThreadPoolExecutor(max_workers=1) as executor:
+            evaluation = executor.submit(
+                session.evaluate_standard_exterior,
+                250, 5, np.ones(1, dtype=np.complex64), np.ones(1, dtype=np.complex64),
+                np.array([[2], [3], [4]]), operation_id="cancel-before-dispatch",
+            )
+            try:
+                assert reached.wait(3), "operation did not reach the staging barrier"
+                session.cancel()
+            finally:
+                resume.set()
+            with pytest.raises(RuntimeError, match="cancelled"):
+                evaluation.result(timeout=3)
+        assert launches == []
+        assert session.helper_pid is None
+        assert request(session, {"value": 8}) == b'{"value": 8}'
 
 
 def test_operation_error_discards_worker_and_stale_result(tmp_path, helper):

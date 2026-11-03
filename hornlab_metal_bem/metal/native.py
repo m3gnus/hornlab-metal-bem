@@ -166,8 +166,17 @@ def _session_operation(method):
         # Include staging and callbacks, so concurrent callers cannot overwrite
         # one another's request/result files or shared native buffers.
         with self._operation_lock:
-            self._ensure_open()
-            return method(self, *args, **kwargs)
+            with self._process_lock:
+                self._ensure_open()
+                if self._operation_depth == 0:
+                    # Each outer operation owns its token, including staging.
+                    # Nested dispatch must retain cancellation for that token.
+                    self._cancel_requested = Event()
+                self._operation_depth += 1
+            try:
+                return method(self, *args, **kwargs)
+            finally:
+                self._operation_depth -= 1
     return serialized
 
 
@@ -433,6 +442,7 @@ class MetalNativeStandardSession:
         self._extra_env = dict(extra_env) if extra_env else None
         self._closed = False
         self._operation_lock = RLock()
+        self._operation_depth = 0
         self._process_lock = RLock()
         self._cancel_requested = Event()
         self._helper_process: subprocess.Popen | None = None
@@ -2025,7 +2035,8 @@ class MetalNativeStandardSession:
             self.helper_diagnostics = {}
             with self._process_lock:
                 self._ensure_open()
-                self._cancel_requested.clear()
+                if self._cancel_requested.is_set():
+                    raise RuntimeError("Native helper request cancelled; retry to start a fresh helper.")
                 env = {**os.environ, **(self._extra_env or {})}
                 helper_path = status.helper_executable_path
                 helper_stat = helper_path.stat() if helper_path is not None else None

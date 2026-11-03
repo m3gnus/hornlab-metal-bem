@@ -11,8 +11,12 @@ retained context per session, with no global session pool.
 The default is `MetalNativeRuntimeConfig(persistent_helper=True)`. Select
 `persistent_helper=False` for the existing one-shot operation protocol, including
 older prebuilt helpers. `HORNLAB_METAL_BEM_PERSISTENT_HELPER=0` forces this fallback
-for public sweep callers too. Build or select a compiled helper before starting;
-Python executes it directly and never launches native operations through SwiftPM.
+for public sweep callers too. Source-only installations remain discoverable when
+Swift and the packaged SwiftPM sources are present. The first smoke test or
+session creation prepares a debug helper with `swift build --jobs 1`, then Python
+executes the resolved binary directly. Preparation uses the shared process
+owner and respects `operation_timeout_s` when configured.
+Native operations never launch through SwiftPM.
 The fallback uses the same process-tree ownership and cancellation mechanism.
 
 ## Lifetime and replay
@@ -62,7 +66,9 @@ Repeated streaming batch IDs clear stale case manifests before dispatch.
 
 Operations, including input staging and streamed callbacks, serialize per session.
 `cancel()` may run from another thread: it immediately kills the session's private
-process group, including descendants. A callback returning `False` stops the
+process group, including descendants. Each operation owns its cancellation token
+from the start of input staging; cancellation before dispatch prevents launch.
+The next operation receives a fresh token. A callback returning `False` stops the
 batch and returns the already delivered cases. Timeout, callback exceptions,
 interrupts, protocol failures and explicit close also release the entire tree.
 An idle helper is released on close. No unrelated process is signalled.
