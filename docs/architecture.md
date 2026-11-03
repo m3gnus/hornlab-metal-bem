@@ -7,6 +7,10 @@ Boundary Lab configuration, and normalizing results. The native helper owns the
 resident dense assembly, dense solve, exterior field evaluation, and native
 pressure reductions.
 
+Native sessions reuse one directly launched helper across operations. See
+[persistent native sessions](persistent-native-helper.md) for replay ownership,
+cancellation, crash recovery and the one-shot compatibility option.
+
 ## Module Responsibilities
 
 - `hornlab_metal_bem.__init__` is the public package surface. It exports

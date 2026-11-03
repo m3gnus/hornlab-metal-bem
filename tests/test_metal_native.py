@@ -64,6 +64,25 @@ def _write_native_package_binary(root: Path) -> Path:
     return binary
 
 
+def _mock_native_commands(monkeypatch, fake_run, root):
+    """Keep manifest/serialization tests independent of the process protocol."""
+    monkeypatch.setattr(native, "_run_native_command", fake_run)
+    discovery = native.discover_native_runtime
+    monkeypatch.setattr(
+        native, "discover_native_runtime",
+        lambda config=None, **kwargs: discovery(config or MetalNativeRuntimeConfig(backend_dir=root), **kwargs),
+    )
+
+    def execute(session, op, *, payload_path, result_path, poll=None):
+        args = [op, str(session.info.manifest_path)]
+        if op != "validate_session":
+            args.append(str(payload_path))
+        fake_run(native._native_helper_command(session.info.runtime_status, *args, str(result_path)))
+        return True
+
+    monkeypatch.setattr(native.MetalNativeStandardSession, "_execute_native_operation", execute)
+
+
 def _arg_after(command: list[str], op: str, offset: int) -> str:
     return command[command.index(op) + offset]
 
@@ -1129,7 +1148,7 @@ def test_native_discovery_prefers_compiled_package_helper_without_swift(
         calls.append(command)
         return native.subprocess.CompletedProcess(command, 0, "ok\n", "")
 
-    monkeypatch.setattr(native, "_run_native_command", fake_run)
+    _mock_native_commands(monkeypatch, fake_run, tmp_path)
 
     status = discover_native_runtime(
         MetalNativeRuntimeConfig(backend_dir=tmp_path),
@@ -1157,7 +1176,7 @@ def test_native_discovery_can_run_smoke_test(monkeypatch, tmp_path):
         calls.append(command)
         return native.subprocess.CompletedProcess(command, 0, "ok\n", "")
 
-    monkeypatch.setattr(native, "_run_native_command", fake_run)
+    _mock_native_commands(monkeypatch, fake_run, tmp_path)
 
     status = discover_native_runtime(
         MetalNativeRuntimeConfig(backend_dir=tmp_path),
@@ -1184,7 +1203,7 @@ def test_native_discovery_reports_failed_smoke_test(monkeypatch, tmp_path):
             "Metal device unavailable\n",
         )
 
-    monkeypatch.setattr(native, "_run_native_command", fake_run)
+    _mock_native_commands(monkeypatch, fake_run, tmp_path)
 
     status = discover_native_runtime(
         MetalNativeRuntimeConfig(backend_dir=tmp_path),
@@ -1252,7 +1271,7 @@ def test_validate_session_with_compiled_helper_does_not_require_swift(
         )
         return SimpleNamespace(returncode=0, stdout="", stderr="")
 
-    monkeypatch.setattr(native, "_run_native_command", fake_run)
+    _mock_native_commands(monkeypatch, fake_run, tmp_path)
 
     result = validate_session_with_native_helper(
         session_manifest,
@@ -1342,7 +1361,7 @@ def test_native_standard_session_writes_manifest_and_validates(
         )
         return SimpleNamespace(returncode=0, stdout="", stderr="")
 
-    monkeypatch.setattr(native, "_run_native_command", fake_run)
+    _mock_native_commands(monkeypatch, fake_run, tmp_path)
 
     grid = SimpleNamespace(
         vertices=np.array(
@@ -1409,7 +1428,7 @@ def test_native_symmetry_manifest_and_half_domain_guard(monkeypatch, tmp_path):
         )
         return SimpleNamespace(returncode=0, stdout="", stderr="")
 
-    monkeypatch.setattr(native, "_run_native_command", fake_run)
+    _mock_native_commands(monkeypatch, fake_run, tmp_path)
 
     session = MetalNativeStandardSession.create_session(
         geometry_buffers=_tiny_yz_half_buffers(),
@@ -1545,7 +1564,7 @@ def test_native_standard_session_invokes_compiled_assembly(monkeypatch, tmp_path
             return SimpleNamespace(returncode=0, stdout="", stderr="")
         raise AssertionError(command)
 
-    monkeypatch.setattr(native, "_run_native_command", fake_run)
+    _mock_native_commands(monkeypatch, fake_run, tmp_path)
 
     grid = SimpleNamespace(
         vertices=np.array(
@@ -1655,7 +1674,7 @@ def test_native_standard_session_invokes_compiled_batch_assembly(monkeypatch, tm
             return SimpleNamespace(returncode=0, stdout="", stderr="")
         raise AssertionError(command)
 
-    monkeypatch.setattr(native, "_run_native_command", fake_run)
+    _mock_native_commands(monkeypatch, fake_run, tmp_path)
 
     session = MetalNativeStandardSession.create_session(
         geometry_buffers=_tiny_geometry_buffers(),
@@ -4010,6 +4029,7 @@ def test_native_executable_streams_per_case_results(monkeypatch, tmp_path):
 def test_run_native_helper_streaming_spools_output_without_deadlock(monkeypatch, tmp_path):
     helper = tmp_path / "fake_native_helper.py"
     helper.write_text(
+        f"#!{sys.executable}\n"
         "from pathlib import Path\n"
         "import sys\n"
         "sys.stdout.write('o' * (2 * 1024 * 1024))\n"
@@ -4019,6 +4039,7 @@ def test_run_native_helper_streaming_spools_output_without_deadlock(monkeypatch,
         "Path(sys.argv[-1]).write_text('{}', encoding='utf-8')\n",
         encoding="utf-8",
     )
+    helper.chmod(0o755)
     status = native.MetalNativeRuntimeStatus(
         available=True,
         platform_system="Darwin",
@@ -4027,8 +4048,8 @@ def test_run_native_helper_streaming_spools_output_without_deadlock(monkeypatch,
         is_apple_silicon=True,
         swift_path=sys.executable,
         swift_source="test",
-        helper_executable_path=Path(sys.executable),
-        helper_source="test",
+        helper_executable_path=helper,
+        helper_source=None,
         backend_dir=tmp_path,
         native_entrypoint=helper,
         native_package_dir=tmp_path / "native_helper",
@@ -4052,7 +4073,7 @@ def test_run_native_helper_streaming_spools_output_without_deadlock(monkeypatch,
         ),
         geometry_payload=None,
         owns_work_dir=False,
-        runtime_config=native.MetalNativeRuntimeConfig(operation_timeout_s=3.0),
+        runtime_config=native.MetalNativeRuntimeConfig(operation_timeout_s=3.0, persistent_helper=False),
     )
 
     result_path = tmp_path / "result.json"

@@ -5669,20 +5669,20 @@ final class ResidentMetalPipelineCache: @unchecked Sendable {
     static let shared = ResidentMetalPipelineCache()
 
     private let lock = NSLock()
-    private var pipelinesBySymmetry: [Int32: ResidentMetalPipelines] = [:]
+    private var pipelinesBySymmetry: [Int32: ResidentMetalPipelineLoad] = [:]
 
     func pipelines(symmetryPlaneCode: Int32) throws -> ResidentMetalPipelineLoad {
         lock.lock()
-        if let pipelines = pipelinesBySymmetry[symmetryPlaneCode] {
+        if let cached = pipelinesBySymmetry[symmetryPlaneCode] {
             lock.unlock()
             return ResidentMetalPipelineLoad(
-                pipelines: pipelines,
+                pipelines: cached.pipelines,
                 timings: ResidentMetalPipelineTimings(
                     deviceSeconds: 0.0,
                     librarySeconds: 0.0,
                     pipelineSeconds: 0.0,
-                    librarySource: "cache",
-                    libraryPath: nil,
+                    librarySource: cached.timings.librarySource,
+                    libraryPath: cached.timings.libraryPath,
                     libraryCacheHit: true,
                     pipelineCacheHit: true
                 )
@@ -5760,19 +5760,27 @@ final class ResidentMetalPipelineCache: @unchecked Sendable {
         if let cached = pipelinesBySymmetry[symmetryPlaneCode] {
             lock.unlock()
             return ResidentMetalPipelineLoad(
-                pipelines: cached,
+                pipelines: cached.pipelines,
                 timings: ResidentMetalPipelineTimings(
                     deviceSeconds: 0.0,
                     librarySeconds: 0.0,
                     pipelineSeconds: 0.0,
-                    librarySource: "cache",
-                    libraryPath: nil,
+                    librarySource: cached.timings.librarySource,
+                    libraryPath: cached.timings.libraryPath,
                     libraryCacheHit: true,
                     pipelineCacheHit: true
                 )
             )
         }
-        pipelinesBySymmetry[symmetryPlaneCode] = pipelines
+        pipelinesBySymmetry[symmetryPlaneCode] = ResidentMetalPipelineLoad(
+            pipelines: pipelines,
+            timings: ResidentMetalPipelineTimings(
+                deviceSeconds: deviceSeconds, librarySeconds: libraryLoad.seconds,
+                pipelineSeconds: pipelineSeconds, librarySource: libraryLoad.source,
+                libraryPath: libraryLoad.path, libraryCacheHit: libraryLoad.cacheHit,
+                pipelineCacheHit: false
+            )
+        )
         lock.unlock()
 
         return ResidentMetalPipelineLoad(
@@ -5791,6 +5799,7 @@ final class ResidentMetalPipelineCache: @unchecked Sendable {
 }
 
 final class ResidentMetalContext {
+    let fieldOnly: Bool
     let geom: Geometry
     let device: MTLDevice
     let commandQueue: MTLCommandQueue
@@ -5862,7 +5871,8 @@ final class ResidentMetalContext {
     // like the primary output slots so pipelined cases never alias.
     private var extraRhsBuffersBySlot: [Int: [(re: MTLBuffer, im: MTLBuffer)]] = [:]
 
-    init(geom: Geometry) throws {
+    init(geom: Geometry, fieldOnly: Bool = false) throws {
+        self.fieldOnly = fieldOnly
         self.geom = geom
         let pipelineBox = ResidentMetalPipelineBox()
         let pipelineSemaphore = DispatchSemaphore(value: 0)
@@ -5935,8 +5945,8 @@ final class ResidentMetalContext {
         self.incLoc = try makeBuffer(device, incidence.incLoc, label: "resident_inc_loc")
         self.counts = try makeBuffer(device, incidence.counts, label: "resident_counts")
         let n = geom.p1DofCount
-        self.aRe = try makeOutputBuffer(device, count: n * n, label: "resident_A_re")
-        self.aIm = try makeOutputBuffer(device, count: n * n, label: "resident_A_im")
+        self.aRe = try makeOutputBuffer(device, count: fieldOnly ? 1 : n * n, label: "resident_A_re")
+        self.aIm = try makeOutputBuffer(device, count: fieldOnly ? 1 : n * n, label: "resident_A_im")
         self.rhsRe = try makeOutputBuffer(device, count: n, label: "resident_rhs_re")
         self.rhsIm = try makeOutputBuffer(device, count: n, label: "resident_rhs_im")
         self.ruleTestXBuffer = try makeBuffer(device, ruleTestX, label: "resident_duffy_rule_test_x")
@@ -6036,8 +6046,8 @@ final class ResidentMetalContext {
         let n = geom.p1DofCount
         let pairCount = pairList.pairs.count
         let slot = AssemblyOutputSlot(
-            aRe: try makeOutputBuffer(device, count: n * n, label: "resident_A_re_alt"),
-            aIm: try makeOutputBuffer(device, count: n * n, label: "resident_A_im_alt"),
+            aRe: try makeOutputBuffer(device, count: fieldOnly ? 1 : n * n, label: "resident_A_re_alt"),
+            aIm: try makeOutputBuffer(device, count: fieldOnly ? 1 : n * n, label: "resident_A_im_alt"),
             rhsRe: try makeOutputBuffer(device, count: n, label: "resident_rhs_re_alt"),
             rhsIm: try makeOutputBuffer(device, count: n, label: "resident_rhs_im_alt"),
             duffySlpRe: pairCount == 0
@@ -9123,9 +9133,10 @@ func attachNearQuadratureReport(_ result: inout [String: Any], run: AssemblyRun)
 func assembleStandardNeumann(
     sessionManifestPath: String,
     payloadPath: String,
-    resultPath: String
+    resultPath: String,
+    retained: NativeSessionState? = nil
 ) throws {
-    let geom = try readGeometry(sessionManifestPath)
+    let geom = try retained?.geometry ?? readGeometry(sessionManifestPath)
     let payload = try loadJSON(payloadPath)
     if try requireString(payload, "schema") != schema {
         try fail("unsupported schema")
@@ -9312,9 +9323,10 @@ func residentContextDiagnostics(
 func assembleStandardNeumannBatch(
     sessionManifestPath: String,
     payloadPath: String,
-    resultPath: String
+    resultPath: String,
+    retained: NativeSessionState? = nil
 ) throws {
-    let geom = try readGeometry(sessionManifestPath)
+    let geom = try retained?.geometry ?? readGeometry(sessionManifestPath)
     let payload = try loadJSON(payloadPath)
     if try requireString(payload, "schema") != schema {
         try fail("unsupported schema")
@@ -9326,7 +9338,7 @@ func assembleStandardNeumannBatch(
         try fail("assemble_standard_neumann_batch requires non-empty cases")
     }
     let contextStart = CFAbsoluteTimeGetCurrent()
-    let context = try ResidentMetalContext(geom: geom)
+    let context = try retained?.context() ?? ResidentMetalContext(geom: geom)
     let contextSeconds = CFAbsoluteTimeGetCurrent() - contextStart
     let batchStart = CFAbsoluteTimeGetCurrent()
     var caseResults: [[String: Any]] = []
@@ -9404,9 +9416,10 @@ func assembleStandardNeumannBatch(
 func assembleSolveStandardNeumannBatch(
     sessionManifestPath: String,
     payloadPath: String,
-    resultPath: String
+    resultPath: String,
+    retained: NativeSessionState? = nil
 ) throws {
-    let geom = try readGeometry(sessionManifestPath)
+    let geom = try retained?.geometry ?? readGeometry(sessionManifestPath)
     let payload = try loadJSON(payloadPath)
     if try requireString(payload, "schema") != schema {
         try fail("unsupported schema")
@@ -9418,7 +9431,7 @@ func assembleSolveStandardNeumannBatch(
         try fail("assemble_solve_standard_neumann_batch requires non-empty cases")
     }
     let contextStart = CFAbsoluteTimeGetCurrent()
-    let context = try ResidentMetalContext(geom: geom)
+    let context = try retained?.context() ?? ResidentMetalContext(geom: geom)
     let contextSeconds = CFAbsoluteTimeGetCurrent() - contextStart
     let batchStart = CFAbsoluteTimeGetCurrent()
     var caseResults: [[String: Any]] = []
@@ -9587,9 +9600,10 @@ final class CaseSolveResults: @unchecked Sendable {
 func assembleSolveEvaluateStandardNeumannBatch(
     sessionManifestPath: String,
     payloadPath: String,
-    resultPath: String
+    resultPath: String,
+    retained: NativeSessionState? = nil
 ) throws {
-    let geom = try readGeometry(sessionManifestPath)
+    let geom = try retained?.geometry ?? readGeometry(sessionManifestPath)
     let payload = try loadJSON(payloadPath)
     if try requireString(payload, "schema") != schema {
         try fail("unsupported schema")
@@ -9601,7 +9615,7 @@ func assembleSolveEvaluateStandardNeumannBatch(
         try fail("assemble_solve_evaluate_standard_neumann_batch requires non-empty cases")
     }
     let contextStart = CFAbsoluteTimeGetCurrent()
-    let context = try ResidentMetalContext(geom: geom)
+    let context = try retained?.context() ?? ResidentMetalContext(geom: geom)
     let contextSeconds = CFAbsoluteTimeGetCurrent() - contextStart
     let batchStart = CFAbsoluteTimeGetCurrent()
     var caseResults: [[String: Any]] = []
@@ -10685,9 +10699,10 @@ func assembleSolveEvaluateStandardNeumannBatch(
 func evaluateStandardExterior(
     sessionManifestPath: String,
     payloadPath: String,
-    resultPath: String
+    resultPath: String,
+    retained: NativeSessionState? = nil
 ) throws {
-    let geom = try readGeometry(sessionManifestPath)
+    let geom = try retained?.geometry ?? readGeometry(sessionManifestPath)
     let payload = try loadJSON(payloadPath)
     if try requireString(payload, "schema") != schema {
         try fail("unsupported schema")
@@ -10715,7 +10730,10 @@ func evaluateStandardExterior(
         pressure: pressure,
         neumann: neumann,
         observationPoints: observationPoints,
-        k: k
+        k: k,
+        residentContext: try (ProcessInfo.processInfo.environment[
+            "HORNLAB_METAL_BEM_NATIVE_FIELD_MODE"
+        ] ?? "reference") == "reference" ? nil : retained?.context(fieldOnly: true)
     )
     let output = try requireObject(payload, "output")
     let outReDesc = try requireObject(output, "pressure_real_f32")
@@ -10789,9 +10807,10 @@ func fieldResultPayload(
 func evaluateStandardExteriorBatch(
     sessionManifestPath: String,
     payloadPath: String,
-    resultPath: String
+    resultPath: String,
+    retained: NativeSessionState? = nil
 ) throws {
-    let geom = try readGeometry(sessionManifestPath)
+    let geom = try retained?.geometry ?? readGeometry(sessionManifestPath)
     let payload = try loadJSON(payloadPath)
     if try requireString(payload, "schema") != schema {
         try fail("unsupported schema")
@@ -10811,7 +10830,7 @@ func evaluateStandardExteriorBatch(
     } else {
         sharedObservationPoints = nil
     }
-    let context = try ResidentMetalContext(geom: geom)
+    let context = try retained?.context() ?? ResidentMetalContext(geom: geom)
     let batchStart = CFAbsoluteTimeGetCurrent()
     var caseResults: [[String: Any]] = []
     caseResults.reserveCapacity(cases.count)
@@ -10901,7 +10920,7 @@ func smoke() throws {
     print("hornlab-metal-bem native Metal helper smoke ok: \(device.name)")
 }
 
-func main(_ args: [String]) throws {
+func main(_ args: [String], retained: NativeSessionState? = nil) throws {
     if args.count == 1 && args[0] == "--smoke" {
         MetalWarmup.shared.begin()
         try smoke()
@@ -10928,7 +10947,8 @@ func main(_ args: [String]) throws {
         try assembleStandardNeumann(
             sessionManifestPath: args[1],
             payloadPath: args[2],
-            resultPath: args[3]
+            resultPath: args[3],
+            retained: retained
         )
     } else if op == "assemble_standard_neumann_batch" {
         guard args.count == 4 else {
@@ -10937,7 +10957,8 @@ func main(_ args: [String]) throws {
         try assembleStandardNeumannBatch(
             sessionManifestPath: args[1],
             payloadPath: args[2],
-            resultPath: args[3]
+            resultPath: args[3],
+            retained: retained
         )
     } else if op == "assemble_solve_standard_neumann_batch" {
         guard args.count == 4 else {
@@ -10946,7 +10967,8 @@ func main(_ args: [String]) throws {
         try assembleSolveStandardNeumannBatch(
             sessionManifestPath: args[1],
             payloadPath: args[2],
-            resultPath: args[3]
+            resultPath: args[3],
+            retained: retained
         )
     } else if op == "assemble_solve_evaluate_standard_neumann_batch" {
         guard args.count == 4 else {
@@ -10955,7 +10977,8 @@ func main(_ args: [String]) throws {
         try assembleSolveEvaluateStandardNeumannBatch(
             sessionManifestPath: args[1],
             payloadPath: args[2],
-            resultPath: args[3]
+            resultPath: args[3],
+            retained: retained
         )
     } else if op == "evaluate_standard_exterior" {
         guard args.count == 4 else {
@@ -10964,7 +10987,8 @@ func main(_ args: [String]) throws {
         try evaluateStandardExterior(
             sessionManifestPath: args[1],
             payloadPath: args[2],
-            resultPath: args[3]
+            resultPath: args[3],
+            retained: retained
         )
     } else if op == "evaluate_standard_exterior_batch" {
         guard args.count == 4 else {
@@ -10973,15 +10997,77 @@ func main(_ args: [String]) throws {
         try evaluateStandardExteriorBatch(
             sessionManifestPath: args[1],
             payloadPath: args[2],
-            resultPath: args[3]
+            resultPath: args[3],
+            retained: retained
         )
     } else {
         try fail("unsupported operation: \(op)")
     }
 }
 
+/// A server is pinned to one immutable session manifest. Its geometry and
+/// context never outlive the owning Python session/process. Assembly upgrades
+/// a field-only context once; all dispatch and numerical code remains shared.
+final class NativeSessionState {
+    let geometry: Geometry
+    private var cachedContext: ResidentMetalContext?
+    private(set) var contextBuilds = 0
+
+    init(manifestPath: String) throws {
+        geometry = try readGeometry(manifestPath)
+    }
+
+    func context(fieldOnly: Bool = false) throws -> ResidentMetalContext {
+        if let cachedContext, fieldOnly || !cachedContext.fieldOnly {
+            return cachedContext
+        }
+        // Release before upgrading; never retain two sets of dense buffers.
+        cachedContext = nil
+        let context = try ResidentMetalContext(geom: geometry, fieldOnly: fieldOnly)
+        cachedContext = context
+        contextBuilds += 1
+        return context
+    }
+}
+
+func serve(sessionManifestPath: String) throws {
+    let retained = try NativeSessionState(manifestPath: sessionManifestPath)
+    while let line = readLine() {
+        try autoreleasepool {
+            guard let data = line.data(using: .utf8),
+                  let request = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+                try fail("invalid persistent-helper request; recreate the native session")
+            }
+            let id = try requireString(request, "id")
+            let responsePath = try requireString(request, "response_path")
+            var response: [String: Any] = ["id": id]
+            do {
+                let op = try requireString(request, "op")
+                var args = [op, sessionManifestPath]
+                if op != "validate_session" {
+                    args.append(try requireString(request, "payload_path"))
+                }
+                args.append(try requireString(request, "result_path"))
+                try main(args, retained: retained)
+                response["geometry_loads"] = 1
+                response["context_builds"] = retained.contextBuilds
+            } catch {
+                response["error"] = "\(error)"
+            }
+            // The acknowledgement is atomic and follows every streamed case
+            // and output file. A unique request ID prevents stale completion.
+            try writeJSON(responsePath, response)
+        }
+    }
+}
+
 do {
-    try main(Array(CommandLine.arguments.dropFirst()))
+    let args = Array(CommandLine.arguments.dropFirst())
+    if args.count == 2 && args[0] == "--serve" {
+        try serve(sessionManifestPath: args[1])
+    } else {
+        try main(args)
+    }
 } catch {
     FileHandle.standardError.write(Data("\(error)\n".utf8))
     exit(1)

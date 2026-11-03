@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import math
 import os
+import shutil
+from contextlib import nullcontext
 from typing import Any
 from uuid import uuid4
 
@@ -122,6 +124,7 @@ def evaluate_exterior_from_traces(
     ground_plane: str | None = None,
     ground_plane_min_clearance_m: float = 0.0,
     check_open_edges: bool = True,
+    native_session: Any | None = None,
 ) -> NDArray[np.complex128]:
     r"""Evaluate complex exterior pressure from one frequency's surface traces.
 
@@ -159,6 +162,12 @@ def evaluate_exterior_from_traces(
         Apply the same reduced-mesh open-edge validation used by solves.
         Ignored under ``ground_plane``, whose mesh is a complete body with no
         reduced-domain rim to check.
+    native_session:
+        Optional caller-owned MetalNativeStandardSession for repeated plane
+        replays. Create it from this mesh's geometry and image mode, and close
+        it (preferably with a context manager) when replay ends. Changed mesh
+        bytes or image mode require a new session. Each replay's temporary
+        inputs and outputs are released after reading the result.
 
     Returns
     -------
@@ -198,7 +207,7 @@ def evaluate_exterior_from_traces(
     from .metal.native import MetalNativeStandardSession
     from .sweep import _discover_runtime_smoke_cached, _read_complex_f32
 
-    runtime = _discover_runtime_smoke_cached()
+    runtime = native_session.info.runtime_status if native_session is not None else _discover_runtime_smoke_cached()
     if not runtime.available:
         raise RuntimeError(
             "Swift/Metal native helper is unavailable: "
@@ -206,7 +215,12 @@ def evaluate_exterior_from_traces(
         )
     geometry_buffers = geometry_for_field_replay(mesh)
     operation_id = f"field-traces-{uuid4().hex}"
-    with MetalNativeStandardSession.create_session(
+    if native_session is not None:
+        native_session.assert_replay_geometry(
+            geometry_buffers, symmetry_plane=symmetry_plane, ground_plane=ground_plane,
+            ground_plane_min_clearance_m=ground_plane_min_clearance_m, check_open_edges=check_open_edges,
+        )
+    context = nullcontext(native_session) if native_session is not None else MetalNativeStandardSession.create_session(
         geometry_buffers=geometry_buffers,
         symmetry_plane=symmetry_plane,
         ground_plane=ground_plane,
@@ -215,19 +229,23 @@ def evaluate_exterior_from_traces(
         require_plane_contact=not symmetry_complete_images,
         runtime_status=runtime,
         extra_env=_native_field_env_overrides(),
-    ) as session:
-        field = session.evaluate_standard_exterior(
-            float(frequency_hz),
-            float(k_real),
-            np.asarray(pressure_p1),
-            np.asarray(neumann_dp0),
-            np.ascontiguousarray(points.T, dtype=np.float32),
-            batch_id="retained-surface-traces",
-            operation_id=operation_id,
-        )
-        return _read_complex_f32(
-            field.pressure_real_f32,
-            field.pressure_imag_f32,
-            tuple(field.shape),
-            dtype=np.complex128,
-        )
+    )
+    with context as session, session._operation_lock:
+        try:
+            field = session.evaluate_standard_exterior(
+                float(frequency_hz),
+                float(k_real),
+                np.asarray(pressure_p1),
+                np.asarray(neumann_dp0),
+                np.ascontiguousarray(points.T, dtype=np.float32),
+                batch_id="retained-surface-traces",
+                operation_id=operation_id,
+            )
+            return _read_complex_f32(
+                field.pressure_real_f32,
+                field.pressure_imag_f32,
+                tuple(field.shape),
+                dtype=np.complex128,
+            )
+        finally:
+            shutil.rmtree(session.info.work_dir / operation_id, ignore_errors=True)

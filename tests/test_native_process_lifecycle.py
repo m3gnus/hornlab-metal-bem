@@ -107,7 +107,7 @@ def test_live_eperm_cleanup_is_bounded_through_native_wrapper(monkeypatch, tmp_p
         backend_dir=tmp_path,
     )
     session = native.MetalNativeStandardSession(
-        SimpleNamespace(runtime_status=status, manifest_path=tmp_path / "session.json"),
+        SimpleNamespace(runtime_status=status, manifest_path=tmp_path / "session.json", work_dir=tmp_path),
         None, owns_work_dir=False,
         runtime_config=native.MetalNativeRuntimeConfig(operation_timeout_s=0.02),
     )
@@ -207,8 +207,8 @@ def test_stream_stop_handles_eperm_while_helper_exits(monkeypatch, tmp_path):
         backend_dir=tmp_path,
     )
     session = native.MetalNativeStandardSession(
-        SimpleNamespace(runtime_status=status, manifest_path=tmp_path / "session.json"),
-        None, owns_work_dir=False, runtime_config=None,
+        SimpleNamespace(runtime_status=status, manifest_path=tmp_path / "session.json", work_dir=tmp_path),
+        None, owns_work_dir=False, runtime_config=native.MetalNativeRuntimeConfig(persistent_helper=False),
     )
 
     assert session._run_native_helper_streaming(
@@ -398,7 +398,7 @@ def test_native_launcher_descendants_stop_with_operation(monkeypatch, tmp_path, 
     )
     config = native.MetalNativeRuntimeConfig(operation_timeout_s=timeout_s, smoke_timeout_s=timeout_s)
     session = native.MetalNativeStandardSession(
-        SimpleNamespace(runtime_status=status, manifest_path=tmp_path / "session.json"),
+        SimpleNamespace(runtime_status=status, manifest_path=tmp_path / "session.json", work_dir=tmp_path),
         None, owns_work_dir=False, runtime_config=config,
     )
 
@@ -529,7 +529,7 @@ def test_incomplete_source_install_cannot_launch_foundation_descendants(
     )
     config = native.MetalNativeRuntimeConfig(operation_timeout_s=5.0, smoke_timeout_s=5.0)
     session = native.MetalNativeStandardSession(
-        SimpleNamespace(runtime_status=status, manifest_path=tmp_path / "session.json"),
+        SimpleNamespace(runtime_status=status, manifest_path=tmp_path / "session.json", work_dir=tmp_path),
         None, owns_work_dir=False, runtime_config=config,
     )
     try:

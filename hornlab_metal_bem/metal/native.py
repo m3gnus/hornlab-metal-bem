@@ -12,9 +12,11 @@ import subprocess
 import tempfile
 import time
 import warnings
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, replace
+from functools import wraps
 from pathlib import Path
+from threading import Event, RLock
 from typing import Any
 from uuid import uuid4
 
@@ -113,7 +115,10 @@ def _native_helper_process(command: list[str], **kwargs: Any):
             # failed. Own the pipes explicitly so failures can leave promptly.
             for stream in (process.stdout, process.stderr, process.stdin):
                 if stream is not None:
-                    stream.close()
+                    try:
+                        stream.close()
+                    except BrokenPipeError:
+                        pass  # A failed request can leave buffered input after the helper exits.
 
 
 def _run_native_command(
@@ -155,6 +160,17 @@ def _run_native_command(
         return subprocess.CompletedProcess(command, process.returncode, stdout, stderr)
 
 
+def _session_operation(method):
+    @wraps(method)
+    def serialized(self, *args, **kwargs):
+        # Include staging and callbacks, so concurrent callers cannot overwrite
+        # one another's request/result files or shared native buffers.
+        with self._operation_lock:
+            self._ensure_open()
+            return method(self, *args, **kwargs)
+    return serialized
+
+
 @dataclass(frozen=True)
 class MetalNativeRuntimeConfig:
     """Discovery inputs for the package-owned Swift/Metal helper."""
@@ -173,6 +189,8 @@ class MetalNativeRuntimeConfig:
     # None means unbounded, matching dense solves whose runtime scales with
     # mesh size; set a limit to turn a wedged GPU/helper hang into an error.
     operation_timeout_s: float | None = None
+    # Set False for older helpers or to compare with the one-shot protocol.
+    persistent_helper: bool = True
 
     @property
     def resolved_backend_dir(self) -> Path:
@@ -414,6 +432,16 @@ class MetalNativeStandardSession:
         self._runtime_config = runtime_config
         self._extra_env = dict(extra_env) if extra_env else None
         self._closed = False
+        self._operation_lock = RLock()
+        self._process_lock = RLock()
+        self._cancel_requested = Event()
+        self._helper_process: subprocess.Popen | None = None
+        self._helper_owner: Any = None
+        self._helper_stdout: Any = None
+        self._helper_stderr: Any = None
+        self._helper_launch_key: Any = None
+        self._active_request = False
+        self.helper_diagnostics: dict[str, Any] = {}
         self.last_batch_diagnostics: dict[str, Any] = {}
 
     @classmethod
@@ -583,15 +611,47 @@ class MetalNativeStandardSession:
             extra_env=extra_env,
         )
 
+    @_session_operation
     def validate_contract(self, *, result_name: str = "native-result.json") -> dict[str, Any]:
         """Run the Swift helper's session contract validator."""
         self._ensure_open()
-        return validate_session_with_native_helper(
-            self.info.manifest_path,
-            self.info.work_dir / result_name,
-            self._runtime_config,
+        result_path = self.info.work_dir / result_name
+        self._run_native_helper(
+            "validate_session", payload_path=self.info.manifest_path, result_path=result_path,
+        )
+        return json.loads(result_path.read_text(encoding="utf-8"))
+
+    @_session_operation
+    def assert_replay_geometry(
+        self, buffers: Any, *, symmetry_plane: str | None, ground_plane: str | None,
+        ground_plane_min_clearance_m: float, check_open_edges: bool,
+    ) -> None:
+        """Validate a retained session against the current replay inputs."""
+        from .geometry import (
+            validate_native_ground_plane,
+            validate_native_symmetry_plane,
         )
 
+        payload = self.geometry_payload
+        if (
+            payload.symmetry_plane != (symmetry_plane or ground_plane)
+            or payload.aperture_tag is not None
+            or payload.p1_dof_count != buffers.p1_dof_count
+            or payload.dp0_dof_count != buffers.dp0_dof_count
+        ):
+            raise ValueError("Replay geometry or image mode changed; create a new native session.")
+        validate_native_symmetry_plane(buffers, symmetry_plane, check_open_edges=check_open_edges)
+        validate_native_ground_plane(
+            buffers, ground_plane, min_clearance_m=ground_plane_min_clearance_m,
+        )
+        # Compare with staged inputs; caller-owned arrays may have changed.
+        for descriptor in payload.mesh.values():
+            array = getattr(buffers, Path(descriptor.path).stem)
+            if (tuple(array.shape) != tuple(descriptor.shape)
+                    or array.tobytes(order="C") != (self.info.work_dir / descriptor.path).read_bytes()):
+                raise ValueError("Replay mesh changed; close this session and create a new native session.")
+
+    @_session_operation
     def assemble_standard_neumann(
         self,
         frequency_hz: float,
@@ -710,6 +770,7 @@ class MetalNativeStandardSession:
             matrix_layout=str(result["matrix_layout"]),
         )
 
+    @_session_operation
     def assemble_standard_neumann_batch(
         self,
         frequency_hz: NDArray[Any],
@@ -829,6 +890,7 @@ class MetalNativeStandardSession:
             for case_result in case_results
         ]
 
+    @_session_operation
     def assemble_solve_standard_neumann_batch(
         self,
         frequency_hz: NDArray[Any],
@@ -938,6 +1000,7 @@ class MetalNativeStandardSession:
             for case_result in case_results
         ]
 
+    @_session_operation
     def assemble_solve_evaluate_standard_neumann_batch(
         self,
         frequency_hz: NDArray[Any],
@@ -1320,6 +1383,10 @@ class MetalNativeStandardSession:
         result_path = op_dir / "assembly-solve-field-batch-result.json"
 
         if on_case_result is not None:
+            # Reusing a batch ID must not replay case files from an older
+            # completed/cancelled request before the new helper writes them.
+            if case_results_dir.exists():
+                shutil.rmtree(case_results_dir)
             return self._stream_assemble_solve_evaluate(
                 payload_path=payload_path,
                 result_path=result_path,
@@ -1570,7 +1637,10 @@ class MetalNativeStandardSession:
                 case_path = case_results_dir / f"case-{len(solved_fields):04d}.json"
                 if not case_path.is_file():
                     return False
-                case_result = json.loads(case_path.read_text(encoding="utf-8"))
+                try:
+                    case_result = json.loads(case_path.read_text(encoding="utf-8"))
+                except json.JSONDecodeError:
+                    return False  # An atomic write can briefly expose an empty destination.
                 validate_case_identity(case_result, len(solved_fields))
                 solved = self._dense_solve_field_result(
                     case_result,
@@ -1625,6 +1695,7 @@ class MetalNativeStandardSession:
                 break
         return solved_fields
 
+    @_session_operation
     def evaluate_standard_exterior(
         self,
         frequency_hz: float,
@@ -1718,6 +1789,7 @@ class MetalNativeStandardSession:
             shape=tuple(int(v) for v in result["shape"]),
         )
 
+    @_session_operation
     def evaluate_standard_exterior_batch(
         self,
         frequency_hz: NDArray[Any],
@@ -1859,12 +1931,45 @@ class MetalNativeStandardSession:
             for case_result in case_results
         ]
 
+    @property
+    def helper_pid(self) -> int | None:
+        """PID of this session's helper, or None before launch/after release."""
+        with self._process_lock:
+            return self._helper_process.pid if self._helper_process is not None else None
+
+    def _stop_helper(self, *, graceful: bool = False) -> None:
+        with self._process_lock:
+            process, self._helper_process = self._helper_process, None
+            owner, self._helper_owner = self._helper_owner, None
+            self._helper_launch_key = None
+            try:
+                try:
+                    if graceful and process is not None:
+                        _stop_native_process(process, graceful=True)
+                finally:
+                    if owner is not None:
+                        owner.__exit__(None, None, None)
+            finally:
+                self._helper_stdout = self._helper_stderr = None
+
+    def cancel(self) -> None:
+        """Cancel the active request and release its entire owned process tree.
+
+        May be called from another thread. The next operation starts a fresh
+        helper; a cancelled request is never retried or allowed to publish late.
+        """
+        with self._process_lock:
+            self._cancel_requested.set()
+            self._stop_helper()
+
     def close(self) -> None:
         if self._closed:
             return
-        if self._owns_work_dir and self.info.work_dir.exists():
-            shutil.rmtree(self.info.work_dir)
         self._closed = True
+        self.cancel()
+        with self._operation_lock:
+            if self._owns_work_dir and self.info.work_dir.exists():
+                shutil.rmtree(self.info.work_dir)
 
     cleanup = close
 
@@ -1875,144 +1980,166 @@ class MetalNativeStandardSession:
     def __exit__(self, exc_type: Any, exc: Any, tb: Any) -> None:
         self.close()
 
+    def __del__(self) -> None:
+        # Explicit close/context managers are preferred; do not strand an idle
+        # helper when the owning replay context is evicted or garbage-collected.
+        if hasattr(self, "_process_lock"):
+            self.close()
+
     def _ensure_open(self) -> None:
         if self._closed:
             raise RuntimeError("MetalNativeStandardSession is closed")
 
-    def _run_native_helper(
-        self,
-        op: str,
-        *,
-        payload_path: Path,
-        result_path: Path,
-    ) -> None:
-        status = self.info.runtime_status
-        if not status.available:
-            raise RuntimeError(
-                "Swift/Metal native helper is unavailable for execution: "
-                + "; ".join(status.unavailable_reasons)
-            )
-        command = [
-            *_native_helper_command(
-                status,
-                op,
-                str(self.info.manifest_path),
-                str(payload_path),
-                str(result_path),
-            )
-        ]
-        timeout_s = (
-            self._runtime_config or MetalNativeRuntimeConfig()
-        ).operation_timeout_s
-        env = None
-        if self._extra_env:
-            env = {**os.environ, **self._extra_env}
-        try:
-            result = _run_native_command(
-                command,
-                cwd=status.backend_dir,
-                timeout=timeout_s,
-                env=env,
-            )
-        except subprocess.TimeoutExpired as exc:
-            raise RuntimeError(
-                f"Swift/Metal native helper timed out after {timeout_s}s during {op}"
-            ) from exc
-        except OSError as exc:
-            raise RuntimeError(
-                f"Failed to launch Swift/Metal native helper: {exc}"
-            ) from exc
-
-        if result.returncode != 0:
-            stderr = result.stderr.strip()
-            stdout = result.stdout.strip()
-            message = stderr or stdout or f"Swift helper exited with {result.returncode}"
-            raise RuntimeError(f"Swift/Metal native helper failed during {op}: {message}")
-        if not result_path.is_file():
-            raise RuntimeError(f"Swift/Metal native helper did not write {result_path}")
+    def _run_native_helper(self, op: str, *, payload_path: Path, result_path: Path) -> None:
+        self._execute_native_operation(op, payload_path=payload_path, result_path=result_path)
 
     def _run_native_helper_streaming(
-        self,
-        op: str,
-        *,
-        payload_path: Path,
-        result_path: Path,
-        poll: Any,
+        self, op: str, *, payload_path: Path, result_path: Path, poll: Any,
     ) -> bool:
-        """Run one helper operation while polling for streamed results.
+        return self._execute_native_operation(
+            op, payload_path=payload_path, result_path=result_path, poll=poll,
+        )
 
-        ``poll()`` is invoked repeatedly while the helper runs and once more
-        after it exits; returning True requests an early stop, upon which the
-        helper process is terminated. Returns True when the helper ran to
-        completion, False when it was stopped early.
-        """
+    @_session_operation
+    def _execute_native_operation(
+        self, op: str, *, payload_path: Path, result_path: Path, poll: Any = None,
+    ) -> bool:
         status = self.info.runtime_status
         if not status.available:
             raise RuntimeError(
                 "Swift/Metal native helper is unavailable for execution: "
                 + "; ".join(status.unavailable_reasons)
             )
-        command = _native_helper_command(
-            status,
-            op,
-            str(self.info.manifest_path),
-            str(payload_path),
-            str(result_path),
-        )
-        timeout_s = (
-            self._runtime_config or MetalNativeRuntimeConfig()
-        ).operation_timeout_s
-        env = None
-        if self._extra_env:
-            env = {**os.environ, **self._extra_env}
-        with tempfile.TemporaryFile(mode="w+b") as stdout_file, tempfile.TemporaryFile(
-            mode="w+b"
-        ) as stderr_file:
-            try:
-                with _native_helper_process(
-                    command,
-                    cwd=status.backend_dir,
-                    stdout=stdout_file,
-                    stderr=stderr_file,
-                    env=env,
-                ) as process:
-                    deadline = time.monotonic() + timeout_s if timeout_s is not None else None
-                    while True:
-                        if poll():
-                            _stop_native_process(process, graceful=True)
-                            return False
-                        if process.poll() is not None:
-                            break
-                        if deadline is not None and time.monotonic() > deadline:
-                            raise RuntimeError(
-                                f"Swift/Metal native helper timed out after {timeout_s}s "
-                                f"during {op}"
-                            )
-                        time.sleep(0.005)
+        config = self._runtime_config or MetalNativeRuntimeConfig()
+        persistent = config.persistent_helper and os.environ.get("HORNLAB_METAL_BEM_PERSISTENT_HELPER", "1") != "0"
+        if self._active_request:
+            raise RuntimeError("Native session already has an active request; use another session inside callbacks.")
+        self._active_request = True
+        timeout_s = config.operation_timeout_s
+        deadline = time.monotonic() + timeout_s if timeout_s is not None else None
+        request_id = uuid4().hex
+        response_path = self.info.work_dir / f".helper-response-{request_id}.json"
+        incomplete_response_since = None
+        try:
+            result_path.unlink(missing_ok=True)
+            self.helper_diagnostics = {}
+            with self._process_lock:
+                self._ensure_open()
+                self._cancel_requested.clear()
+                env = {**os.environ, **(self._extra_env or {})}
+                helper_path = status.helper_executable_path
+                helper_stat = helper_path.stat() if helper_path is not None else None
+                shader_path = env.get("HORNLAB_METAL_BEM_METALLIB")
+                shader_stat = Path(shader_path).stat() if shader_path and Path(shader_path).is_file() else None
+                def identity(stat):
+                    return (stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns) if stat else None
 
-                    if process.returncode != 0:
-                        stdout_file.seek(0)
-                        stderr_file.seek(0)
-                        stdout = stdout_file.read().decode("utf-8", errors="replace")
-                        stderr = stderr_file.read().decode("utf-8", errors="replace")
-                        message = (
-                            stderr.strip()
-                            or stdout.strip()
-                            or f"Swift helper exited with {process.returncode}"
-                        )
+                launch_key = (env, identity(helper_stat), identity(shader_stat), persistent)
+                if self._helper_process is not None and self._helper_process.poll() is not None:
+                    self._stop_helper()
+                if self._helper_process is not None and self._helper_launch_key != launch_key:
+                    self._stop_helper()
+                if self._helper_process is not None:
+                    # Reset only idle-worker diagnostics; never erase an error
+                    # a newly launched helper emitted before Popen returned.
+                    for stream in (self._helper_stdout, self._helper_stderr):
+                        stream.seek(0)
+                        stream.truncate()
+                if self._helper_process is None:
+                    args = (
+                        ["--serve", str(self.info.manifest_path)] if persistent else
+                        [op, str(self.info.manifest_path), *(
+                            [] if op == "validate_session" else [str(payload_path)]
+                        ), str(result_path)]
+                    )
+                    # Retain the same owner used by one-shot commands. The
+                    # stack also closes diagnostics if launch or cleanup fails.
+                    with ExitStack() as owner:
+                        self._helper_stdout = owner.enter_context(tempfile.TemporaryFile(mode="w+b"))
+                        self._helper_stderr = owner.enter_context(tempfile.TemporaryFile(mode="w+b"))
+                        self._helper_process = owner.enter_context(_native_helper_process(
+                            _native_helper_command(status, *args), cwd=status.backend_dir,
+                            stdin=subprocess.PIPE if persistent else subprocess.DEVNULL,
+                            stdout=self._helper_stdout, stderr=self._helper_stderr, env=env,
+                        ))
+                        self._helper_owner = owner.pop_all()
+                    self._helper_launch_key = launch_key
+                process = self._helper_process
+                if persistent:
+                    request = {
+                        "id": request_id, "op": op, "payload_path": str(payload_path),
+                        "result_path": str(result_path), "response_path": str(response_path),
+                    }
+                    process.stdin.write((json.dumps(request) + "\n").encode("utf-8"))
+                    process.stdin.flush()
+            while True:
+                if self._cancel_requested.is_set():
+                    raise RuntimeError("Native helper request cancelled; retry to start a fresh helper.")
+                if poll is not None and poll():
+                    self._stop_helper(graceful=True)
+                    return False
+                if self._cancel_requested.is_set():
+                    raise RuntimeError("Native helper request cancelled; retry to start a fresh helper.")
+                if persistent and response_path.is_file():
+                    # Foundation's atomic write may briefly expose an empty
+                    # destination before rename. Never consume a partial ack.
+                    try:
+                        response = json.loads(response_path.read_text(encoding="utf-8"))
+                    except json.JSONDecodeError:
+                        incomplete_response_since = incomplete_response_since or time.monotonic()
+                        if time.monotonic() - incomplete_response_since > 1.0:
+                            raise RuntimeError("Invalid native helper response; rebuild the helper and retry.")
+                    else:
+                        if not isinstance(response, dict) or response.get("id") != request_id:
+                            raise RuntimeError("Native helper response ID mismatch; retry with a fresh session.")
+                        if response.get("error") is not None:
+                            raise RuntimeError(f"Native helper failed during {op}: {response['error']}")
+                        self.helper_diagnostics = {
+                            key: response[key] for key in ("geometry_loads", "context_builds") if key in response
+                        }
+                        break
+                if process.poll() is not None:
+                    if process.returncode != 0 or persistent:
+                        with self._process_lock:
+                            if self._cancel_requested.is_set():
+                                raise RuntimeError("Native helper request cancelled; retry to start a fresh helper.")
+                            self._helper_stderr.seek(0)
+                            message = self._helper_stderr.read().decode("utf-8", errors="replace").strip()
                         raise RuntimeError(
-                            f"Swift/Metal native helper failed during {op}: {message}"
+                            f"Native helper exited with {process.returncode} during {op}: {message}. "
+                            "Check the helper installation and retry to start a fresh helper. "
+                            "For an older binary select MetalNativeRuntimeConfig(persistent_helper=False)."
                         )
-                    if not result_path.is_file():
-                        raise RuntimeError(
-                            f"Swift/Metal native helper did not write {result_path}"
-                        )
-                    # Consume case files written between the last poll and process exit.
-                    return not poll()
-            except OSError as exc:
+                    break
+                if deadline is not None and time.monotonic() >= deadline:
+                    raise RuntimeError(
+                        f"Swift/Metal native helper timed out after {timeout_s}s during {op}; "
+                        "retry with a longer operation_timeout_s or a smaller batch."
+                    )
+                time.sleep(0.005)
+            if not result_path.is_file():
                 raise RuntimeError(
-                    f"Failed to launch Swift/Metal native helper: {exc}"
-                ) from exc
+                    f"Native helper did not write {result_path.name}; rebuild the helper and retry."
+                )
+            if poll is not None and poll():
+                self._stop_helper(graceful=True)
+                return False
+            if self._cancel_requested.is_set():
+                raise RuntimeError("Native helper request cancelled; retry to start a fresh helper.")
+            return True
+        except OSError as exc:
+            self._stop_helper()
+            raise RuntimeError(
+                f"Failed to communicate with the native helper: {exc}; rebuild the helper and retry."
+            ) from exc
+        except BaseException:
+            self._stop_helper()
+            raise
+        finally:
+            self._active_request = False
+            response_path.unlink(missing_ok=True)
+            if not persistent:
+                self._stop_helper()
 
 
 def _find_swift(
