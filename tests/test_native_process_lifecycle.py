@@ -2,7 +2,6 @@
 
 import json
 import os
-import shutil
 import signal
 import subprocess
 import sys
@@ -11,6 +10,7 @@ import time
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 
@@ -19,16 +19,76 @@ from hornlab_metal_bem.metal import native
 fcntl = pytest.importorskip("fcntl")
 
 
-@pytest.fixture(scope="module")
-def packaged_swift_launcher(tmp_path_factory):
-    if sys.platform != "darwin":
-        pytest.skip("the packaged Swift fallback requires macOS")
-    swift = shutil.which("swift")
-    if swift is None:
-        pytest.skip("Swift is unavailable")
-    # Keep interpreter caches inside the test directory, shared across cases.
-    cache = tmp_path_factory.mktemp("swift-module-cache")
-    return swift, Path(native.__file__).with_name("HornlabMetalBemNative.swift"), cache
+@pytest.mark.parametrize("graceful", [False, True])
+def test_stopping_finished_unowned_helper_is_noop(monkeypatch, graceful):
+    process = Mock(spec=subprocess.Popen)
+    process.pid = 1234
+    process.poll.return_value = 0
+    killpg = Mock()
+    monkeypatch.setattr(native.os, "killpg", killpg)
+
+    native._stop_native_process(process, graceful=graceful)
+
+    killpg.assert_not_called()
+    process.kill.assert_not_called()
+    process.terminate.assert_not_called()
+    process.wait.assert_not_called()
+
+
+@pytest.mark.parametrize("exited_before_stop", [False, True])
+def test_stopping_native_group_ignores_eperm_after_exit(monkeypatch, exited_before_stop):
+    process = Mock(spec=subprocess.Popen)
+    process.pid = 1234
+    process._native_pgid = 5678
+    process.poll.return_value = 0
+    if not exited_before_stop:
+        process.poll.side_effect = [None, 0]
+    killpg = Mock(side_effect=PermissionError(1, "Operation not permitted"))
+    monkeypatch.setattr(native.os, "killpg", killpg)
+
+    native._stop_native_process(process)
+
+    killpg.assert_called_once_with(5678, 0 if exited_before_stop else signal.SIGKILL)
+
+
+@pytest.mark.parametrize("graceful", [False, True])
+def test_stopping_live_native_group_uses_recorded_pgid(monkeypatch, graceful):
+    process = Mock(spec=subprocess.Popen)
+    process.pid = 1234
+    process._native_pgid = 5678
+    process.poll.return_value = None
+    killpg = Mock()
+    monkeypatch.setattr(native.os, "killpg", killpg)
+
+    native._stop_native_process(process, graceful=graceful)
+
+    killpg.assert_called_once_with(5678, signal.SIGTERM if graceful else signal.SIGKILL)
+    process.wait.assert_called_once_with(timeout=10.0 if graceful else None)
+
+
+def test_stopping_live_native_group_does_not_hide_permission_error(monkeypatch):
+    process = Mock(spec=subprocess.Popen)
+    process.pid = 1234
+    process._native_pgid = 5678
+    process.poll.return_value = None
+    monkeypatch.setattr(native.os, "killpg", Mock(side_effect=PermissionError(1, "Operation not permitted")))
+
+    with pytest.raises(PermissionError):
+        native._stop_native_process(process)
+
+
+@pytest.mark.parametrize("graceful", [False, True])
+def test_stopping_unowned_live_helper_does_not_signal_group(monkeypatch, graceful):
+    process = Mock(spec=subprocess.Popen)
+    process.pid = 1234
+    process.poll.return_value = None
+    killpg = Mock()
+    monkeypatch.setattr(native.os, "killpg", killpg)
+
+    native._stop_native_process(process, graceful=graceful)
+
+    killpg.assert_not_called()
+    (process.terminate if graceful else process.kill).assert_called_once_with()
 
 
 @pytest.mark.parametrize("returncode", [0, 1])
@@ -74,7 +134,7 @@ def test_exited_launcher_cannot_hold_unbounded_operation_open(tmp_path, returnco
 
 @pytest.mark.parametrize("operation", [
     "stream_cancel", "stream_error", "stream_timeout",
-    "operation_timeout", "smoke_timeout", "validation_timeout",
+    "operation_timeout", "smoke_timeout", "validation_timeout", "preparation_timeout",
 ])
 def test_native_launcher_descendants_stop_with_operation(monkeypatch, tmp_path, operation):
     pid_path = tmp_path / "child.pid"
@@ -130,6 +190,17 @@ def test_native_launcher_descendants_stop_with_operation(monkeypatch, tmp_path, 
         elif operation == "smoke_timeout":
             ok, _error = native._run_native_smoke_test(status, timeout_s=timeout_s)
             assert not ok
+        elif operation == "preparation_timeout":
+            sources = tmp_path / "Sources" / "HornlabMetalBemNative"
+            sources.mkdir(parents=True)
+            (tmp_path / "Package.swift").write_text("// test package\n")
+            (sources / "main.swift").write_text("// test source\n")
+            status = replace(
+                status, helper_executable_path=None, swift_path=str(launcher),
+                native_package_dir=tmp_path, is_apple_silicon=True,
+            )
+            with pytest.raises(RuntimeError, match="Failed to prepare"):
+                native._prepare_native_helper(status, config)
         else:
             monkeypatch.setattr(native, "assert_native_runtime_available", lambda *a, **kw: status)
             with pytest.raises(RuntimeError, match="Failed to launch"):
@@ -198,10 +269,11 @@ def test_resolved_helper_preserves_process_and_io(monkeypatch, tmp_path, returnc
 
 
 @pytest.mark.parametrize("operation", ["one_shot", "streaming", "smoke", "validation"])
-def test_source_fallback_cannot_launch_foundation_descendants(
-    monkeypatch, tmp_path, packaged_swift_launcher, operation,
+def test_incomplete_source_install_cannot_launch_foundation_descendants(
+    monkeypatch, tmp_path, operation,
 ):
-    swift, entrypoint, cache = packaged_swift_launcher
+    entrypoint = tmp_path / "HornlabMetalBemNative.swift"
+    entrypoint.write_text("// packaged script without its SwiftPM sources\n")
     pid_path = tmp_path / "foundation-child.pid"
     executable = tmp_path / "swift stand-in"
     executable.write_text(
@@ -212,13 +284,12 @@ def test_source_fallback_cannot_launch_foundation_descendants(
     )
     executable.chmod(0o755)
     monkeypatch.setenv("HORNLAB_METAL_BEM_SWIFT", str(executable))
-    monkeypatch.setenv("CLANG_MODULE_CACHE_PATH", str(cache))
     # A stale status must not re-enable the old Foundation launcher, even when
     # Swift and its real packaged entrypoint are both present.
     status = replace(
         native.discover_native_runtime(run_smoke_test=False),
         available=True, reasons=(), helper_executable_path=None,
-        swift_path=swift, native_entrypoint=entrypoint, backend_dir=tmp_path,
+        swift_path=str(executable), native_entrypoint=entrypoint, backend_dir=tmp_path,
     )
     config = native.MetalNativeRuntimeConfig(operation_timeout_s=5.0, smoke_timeout_s=5.0)
     session = native.MetalNativeStandardSession(
