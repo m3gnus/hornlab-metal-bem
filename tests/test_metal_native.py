@@ -3674,13 +3674,16 @@ def test_native_executable_resident_assembly_solve_field_matches_split_path(
         combined.field_imag_f32,
         dtype="<f4",
     )
+    # Each invocation retains its artifacts in a unique execution directory.
+    (execution_dir,) = (
+        tmp_path
+        / "native-resident-assembly-solve-field-session"
+        / "resident-batch-assembly-solve-field"
+    ).iterdir()
     result = json.loads(
-        (
-            tmp_path
-            / "native-resident-assembly-solve-field-session"
-            / "resident-batch-assembly-solve-field"
-            / "assembly-solve-field-batch-result.json"
-        ).read_text(encoding="utf-8")
+        (execution_dir / "assembly-solve-field-batch-result.json").read_text(
+            encoding="utf-8"
+        )
     )
 
     assert result["op"] == "assemble_solve_evaluate_standard_neumann_batch_result"
