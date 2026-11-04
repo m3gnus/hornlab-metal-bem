@@ -30,7 +30,7 @@ def replay(monkeypatch):
     from hornlab_metal_bem import sweep
 
     monkeypatch.setattr(
-        sweep, "_discover_runtime_smoke_cached", lambda: SimpleNamespace(available=True),
+        sweep, "_discover_runtime_smoke_cached", lambda: SimpleNamespace(available=True, helper_executable_path="stubbed-helper"),
     )
     builds, staged, directories = [], [], []
     original = geometry._build_metal_geometry_buffers_with_max_edge

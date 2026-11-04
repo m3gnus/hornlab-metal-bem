@@ -77,7 +77,7 @@ def test_bm_ground_operators_equal_explicit_mirror_and_keep_physical_mass(
     # Exercise the real session's geometry checks and manifest, without a helper.
     with MetalNativeStandardSession.create_session(
         geometry_buffers=buffers, ground_plane=config.ground_plane,
-        runtime_status=SimpleNamespace(available=True), work_dir=tmp_path,
+        runtime_status=SimpleNamespace(available=True, helper_executable_path="stubbed-helper"), work_dir=tmp_path,
     ) as session:
         manifest = json.loads(session.info.manifest_path.read_text())
         assert manifest["assembly_scope"]["symmetry_plane"] == plane
