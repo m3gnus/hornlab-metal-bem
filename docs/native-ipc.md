@@ -170,20 +170,8 @@ final batch manifest after the process exits.
    `metal/native_helper/.build/release/HornlabMetalBemNative`
 4. compiled SwiftPM helper at
    `metal/native_helper/.build/debug/HornlabMetalBemNative`
-
-Native operations and smoke tests execute the selected binary directly. On Apple
-Silicon with Swift and the packaged SwiftPM sources, source-only installations
-remain available. Discovery without a smoke test does not build anything. Before
-the first smoke test or session creation, preparation runs `swift build` under
-the same process owner as helper commands, then selects the resulting executable.
-Preparation uses one build job, disables automatic dependency resolution, and
-retains the debug configuration used by the previous `swift run` fallback.
-`operation_timeout_s` also bounds preparation when configured.
-
-The Swift script launcher is never used for operations. A prepared helper is
-reused, and explicit or packaged binaries still take precedence without a build.
-If preparation fails, the error includes the build failure and instructions to
-build manually or select a prebuilt executable with `HORNLAB_METAL_BEM_NATIVE`.
+5. Swift script fallback through `HORNLAB_METAL_BEM_SWIFT` or `swift` on
+   `PATH`, invoking `metal/HornlabMetalBemNative.swift`
 
 Runtime availability also requires Apple Silicon macOS, packaged helper assets,
 and, when requested, a successful `--smoke` run that creates a Metal device.

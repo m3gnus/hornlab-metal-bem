@@ -1010,9 +1010,6 @@ def test_mixed_real_and_complex_k_batch_checks_ack_per_case(
         for case in payload["cases"]:
             case_result = {
                 **_minimal_dense_solve_field_case(),
-                "session_id": payload["session_id"],
-                "batch_id": payload["batch_id"],
-                "case_id": case["case_id"],
                 "frequency_hz": case["frequency_hz"],
                 "observation_pressure_real_f32": case["outputs"][
                     "observation_pressure_real_f32"
@@ -1088,29 +1085,20 @@ def test_native_discovery_reports_missing_helper_assets(monkeypatch, tmp_path):
     assert any("Swift/Metal helper" in r for r in status.reasons)
 
 
-@pytest.mark.parametrize("run_smoke_test", [False, True])
-def test_native_discovery_requires_binary_with_swift_on_path(monkeypatch, tmp_path, run_smoke_test):
+def test_native_discovery_finds_swift_on_path(monkeypatch, tmp_path):
     _write_native_entrypoint(tmp_path)
     monkeypatch.setattr(native.platform, "system", lambda: "Darwin")
     monkeypatch.setattr(native.platform, "machine", lambda: "arm64")
     monkeypatch.delenv("HORNLAB_METAL_BEM_SWIFT", raising=False)
     monkeypatch.setattr(native.shutil, "which", lambda name: "/usr/bin/swift")
 
-    def unexpected_launch(*args, **kwargs):
-        pytest.fail("source-only discovery must not launch Swift or SwiftPM")
+    status = discover_native_runtime(MetalNativeRuntimeConfig(backend_dir=tmp_path))
 
-    monkeypatch.setattr(native, "_run_native_command", unexpected_launch)
-    status = discover_native_runtime(
-        MetalNativeRuntimeConfig(backend_dir=tmp_path), run_smoke_test=run_smoke_test,
-    )
-
-    assert status.available is False
+    assert status.available is True
     assert status.swift_path == "/usr/bin/swift"
     assert status.swift_source == "PATH"
     assert status.helper_assets_present is True
     assert status.smoke_test_ran is False
-    assert any("Build the native helper" in reason for reason in status.reasons)
-    assert any("HORNLAB_METAL_BEM_NATIVE" in reason for reason in status.reasons)
 
 
 def test_native_discovery_prefers_compiled_package_helper_without_swift(
@@ -1129,7 +1117,7 @@ def test_native_discovery_prefers_compiled_package_helper_without_swift(
         calls.append(command)
         return native.subprocess.CompletedProcess(command, 0, "ok\n", "")
 
-    monkeypatch.setattr(native, "_run_native_command", fake_run)
+    monkeypatch.setattr(native.subprocess, "run", fake_run)
 
     status = discover_native_runtime(
         MetalNativeRuntimeConfig(backend_dir=tmp_path),
@@ -1146,7 +1134,7 @@ def test_native_discovery_prefers_compiled_package_helper_without_swift(
 
 
 def test_native_discovery_can_run_smoke_test(monkeypatch, tmp_path):
-    _write_native_package_binary(tmp_path)
+    _write_native_entrypoint(tmp_path)
     monkeypatch.setattr(native.platform, "system", lambda: "Darwin")
     monkeypatch.setattr(native.platform, "machine", lambda: "arm64")
     monkeypatch.setattr(native.shutil, "which", lambda name: "/usr/bin/swift")
@@ -1157,7 +1145,7 @@ def test_native_discovery_can_run_smoke_test(monkeypatch, tmp_path):
         calls.append(command)
         return native.subprocess.CompletedProcess(command, 0, "ok\n", "")
 
-    monkeypatch.setattr(native, "_run_native_command", fake_run)
+    monkeypatch.setattr(native.subprocess, "run", fake_run)
 
     status = discover_native_runtime(
         MetalNativeRuntimeConfig(backend_dir=tmp_path),
@@ -1171,7 +1159,7 @@ def test_native_discovery_can_run_smoke_test(monkeypatch, tmp_path):
 
 
 def test_native_discovery_reports_failed_smoke_test(monkeypatch, tmp_path):
-    _write_native_package_binary(tmp_path)
+    _write_native_entrypoint(tmp_path)
     monkeypatch.setattr(native.platform, "system", lambda: "Darwin")
     monkeypatch.setattr(native.platform, "machine", lambda: "arm64")
     monkeypatch.setattr(native.shutil, "which", lambda name: "/usr/bin/swift")
@@ -1184,7 +1172,7 @@ def test_native_discovery_reports_failed_smoke_test(monkeypatch, tmp_path):
             "Metal device unavailable\n",
         )
 
-    monkeypatch.setattr(native, "_run_native_command", fake_run)
+    monkeypatch.setattr(native.subprocess, "run", fake_run)
 
     status = discover_native_runtime(
         MetalNativeRuntimeConfig(backend_dir=tmp_path),
@@ -1198,7 +1186,7 @@ def test_native_discovery_reports_failed_smoke_test(monkeypatch, tmp_path):
     assert any("smoke test failed" in reason for reason in status.reasons)
 
 
-def test_validate_session_without_binary_reports_build_step(monkeypatch, tmp_path):
+def test_validate_session_with_native_helper_invokes_swift(monkeypatch, tmp_path):
     _write_native_entrypoint(tmp_path)
     session_manifest = tmp_path / "session.json"
     session_manifest.write_text("{}", encoding="utf-8")
@@ -1208,16 +1196,37 @@ def test_validate_session_without_binary_reports_build_step(monkeypatch, tmp_pat
     monkeypatch.setattr(native.platform, "machine", lambda: "arm64")
     monkeypatch.setattr(native.shutil, "which", lambda name: "/usr/bin/swift")
 
-    def unexpected_launch(*args, **kwargs):
-        pytest.fail("validation must not launch Swift or SwiftPM")
+    calls = []
 
-    monkeypatch.setattr(native, "_run_native_command", unexpected_launch)
-    with pytest.raises(RuntimeError, match="Build the native helper"):
-        validate_session_with_native_helper(
-            session_manifest,
-            result_path,
-            MetalNativeRuntimeConfig(backend_dir=tmp_path),
+    def fake_run(command, **kwargs):
+        calls.append(command)
+        if command[-1] == "--smoke":
+            return SimpleNamespace(returncode=0, stdout="", stderr="")
+        result_path.write_text(
+            json.dumps(
+                {
+                    "schema": "hornlab.metal.standard.v1",
+                    "op": "validate_session_result",
+                    "status": "ok",
+                }
+            ),
+            encoding="utf-8",
         )
+        return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+    monkeypatch.setattr(native.subprocess, "run", fake_run)
+
+    result = validate_session_with_native_helper(
+        session_manifest,
+        result_path,
+        MetalNativeRuntimeConfig(backend_dir=tmp_path),
+    )
+
+    assert result["status"] == "ok"
+    assert calls[0][-1] == "--smoke"
+    assert calls[1][2] == "validate_session"
+    assert calls[1][3] == str(session_manifest)
+    assert calls[1][4] == str(result_path)
 
 
 def test_validate_session_with_compiled_helper_does_not_require_swift(
@@ -1252,7 +1261,7 @@ def test_validate_session_with_compiled_helper_does_not_require_swift(
         )
         return SimpleNamespace(returncode=0, stdout="", stderr="")
 
-    monkeypatch.setattr(native, "_run_native_command", fake_run)
+    monkeypatch.setattr(native.subprocess, "run", fake_run)
 
     result = validate_session_with_native_helper(
         session_manifest,
@@ -1268,57 +1277,11 @@ def test_validate_session_with_compiled_helper_does_not_require_swift(
     assert calls[1][3] == str(result_path)
 
 
-@pytest.mark.parametrize("preflight", [False, True])
-def test_source_only_session_matches_prebuilt_geometry(monkeypatch, tmp_path, preflight):
-    binary = _write_native_package_binary(tmp_path)
-    sources = tmp_path / "native_helper" / "Sources" / "HornlabMetalBemNative"
-    sources.mkdir(parents=True)
-    (sources / "main.swift").write_text("// packaged source\n")
-    monkeypatch.setattr(native.platform, "system", lambda: "Darwin")
-    monkeypatch.setattr(native.platform, "machine", lambda: "arm64")
-    monkeypatch.delenv("HORNLAB_METAL_BEM_NATIVE", raising=False)
-    config = MetalNativeRuntimeConfig(backend_dir=tmp_path, swift_executable="test-swift")
-    builds = []
-
-    def fake_run(command, **kwargs):
-        if command[1] == "build":
-            builds.append(command)
-            binary.write_text("#!/bin/sh\n")
-        else:
-            assert command == [str(binary), "--smoke"]
-        return SimpleNamespace(returncode=0, stdout="", stderr="")
-
-    monkeypatch.setattr(native, "_run_native_command", fake_run)
-
-    def create(work_dir, status=None):
-        with MetalNativeStandardSession.create_session(
-            geometry_buffers=_tiny_geometry_buffers(), runtime_config=config,
-            runtime_status=status, work_dir=work_dir, session_id="same-design",
-        ) as session:
-            assert session.info.runtime_status.helper_executable_path == binary
-            return {
-                path.relative_to(work_dir): path.read_bytes()
-                for path in work_dir.rglob("*") if path.is_file()
-            }
-
-    prebuilt = create(tmp_path / "prebuilt")
-    assert not builds
-    binary.unlink()
-    status = discover_native_runtime(config) if preflight else None
-    if preflight:
-        assert status.available
-        assert status.helper_executable_path is None
-        assert not builds
-    prepared = create(tmp_path / "prepared", status)
-    assert len(builds) == 1
-    assert prepared == prebuilt
-
-
 def test_native_standard_session_writes_manifest_and_validates(
     monkeypatch,
     tmp_path,
 ):
-    _write_native_package_binary(tmp_path)
+    _write_native_entrypoint(tmp_path)
     monkeypatch.setattr(native.platform, "system", lambda: "Darwin")
     monkeypatch.setattr(native.platform, "machine", lambda: "arm64")
     monkeypatch.setattr(native.shutil, "which", lambda name: "/usr/bin/swift")
@@ -1340,7 +1303,7 @@ def test_native_standard_session_writes_manifest_and_validates(
         )
         return SimpleNamespace(returncode=0, stdout="", stderr="")
 
-    monkeypatch.setattr(native, "_run_native_command", fake_run)
+    monkeypatch.setattr(native.subprocess, "run", fake_run)
 
     grid = SimpleNamespace(
         vertices=np.array(
@@ -1382,7 +1345,7 @@ def test_native_standard_session_writes_manifest_and_validates(
 
 
 def test_native_symmetry_manifest_and_half_domain_guard(monkeypatch, tmp_path):
-    _write_native_package_binary(tmp_path)
+    _write_native_entrypoint(tmp_path)
     monkeypatch.setattr(native.platform, "system", lambda: "Darwin")
     monkeypatch.setattr(native.platform, "machine", lambda: "arm64")
     monkeypatch.setattr(native.shutil, "which", lambda name: "/usr/bin/swift")
@@ -1404,7 +1367,7 @@ def test_native_symmetry_manifest_and_half_domain_guard(monkeypatch, tmp_path):
         )
         return SimpleNamespace(returncode=0, stdout="", stderr="")
 
-    monkeypatch.setattr(native, "_run_native_command", fake_run)
+    monkeypatch.setattr(native.subprocess, "run", fake_run)
 
     session = MetalNativeStandardSession.create_session(
         geometry_buffers=_tiny_yz_half_buffers(),
@@ -1493,8 +1456,8 @@ def test_open_mouth_reduced_mesh_needs_check_open_edges_disabled():
     )
 
 
-def test_native_standard_session_invokes_compiled_assembly(monkeypatch, tmp_path):
-    _write_native_package_binary(tmp_path)
+def test_native_standard_session_invokes_swift_assembly(monkeypatch, tmp_path):
+    _write_native_entrypoint(tmp_path)
     monkeypatch.setattr(native.platform, "system", lambda: "Darwin")
     monkeypatch.setattr(native.platform, "machine", lambda: "arm64")
     monkeypatch.setattr(native.shutil, "which", lambda name: "/usr/bin/swift")
@@ -1535,7 +1498,7 @@ def test_native_standard_session_invokes_compiled_assembly(monkeypatch, tmp_path
             return SimpleNamespace(returncode=0, stdout="", stderr="")
         raise AssertionError(command)
 
-    monkeypatch.setattr(native, "_run_native_command", fake_run)
+    monkeypatch.setattr(native.subprocess, "run", fake_run)
 
     grid = SimpleNamespace(
         vertices=np.array(
@@ -1586,8 +1549,8 @@ def test_native_standard_session_invokes_compiled_assembly(monkeypatch, tmp_path
         session.close()
 
 
-def test_native_standard_session_invokes_compiled_batch_assembly(monkeypatch, tmp_path):
-    _write_native_package_binary(tmp_path)
+def test_native_standard_session_invokes_swift_batch_assembly(monkeypatch, tmp_path):
+    _write_native_entrypoint(tmp_path)
     monkeypatch.setattr(native.platform, "system", lambda: "Darwin")
     monkeypatch.setattr(native.platform, "machine", lambda: "arm64")
     monkeypatch.setattr(native.shutil, "which", lambda name: "/usr/bin/swift")
@@ -1642,7 +1605,7 @@ def test_native_standard_session_invokes_compiled_batch_assembly(monkeypatch, tm
             return SimpleNamespace(returncode=0, stdout="", stderr="")
         raise AssertionError(command)
 
-    monkeypatch.setattr(native, "_run_native_command", fake_run)
+    monkeypatch.setattr(native.subprocess, "run", fake_run)
 
     session = MetalNativeStandardSession.create_session(
         geometry_buffers=_tiny_geometry_buffers(),
@@ -3708,16 +3671,13 @@ def test_native_executable_resident_assembly_solve_field_matches_split_path(
         combined.field_imag_f32,
         dtype="<f4",
     )
-    # Each invocation retains its artifacts in a unique execution directory.
-    (execution_dir,) = (
-        tmp_path
-        / "native-resident-assembly-solve-field-session"
-        / "resident-batch-assembly-solve-field"
-    ).iterdir()
     result = json.loads(
-        (execution_dir / "assembly-solve-field-batch-result.json").read_text(
-            encoding="utf-8"
-        )
+        (
+            tmp_path
+            / "native-resident-assembly-solve-field-session"
+            / "resident-batch-assembly-solve-field"
+            / "assembly-solve-field-batch-result.json"
+        ).read_text(encoding="utf-8")
     )
 
     assert result["op"] == "assemble_solve_evaluate_standard_neumann_batch_result"
@@ -3942,9 +3902,8 @@ def test_native_executable_streams_per_case_results(monkeypatch, tmp_path):
             tmp_path
             / "native-streamed-case-results-session"
             / "streamed-batch"
+            / "case-results"
         )
-        (execution_dir,) = case_dir.iterdir()
-        case_dir = execution_dir / "case-results"
         case_files = sorted(path.name for path in case_dir.glob("case-*.json"))
         assert case_files == ["case-0000.json", "case-0001.json", "case-0002.json"]
         for solved, reference in zip(streamed, oneshot):
@@ -3960,7 +3919,9 @@ def test_native_executable_streams_per_case_results(monkeypatch, tmp_path):
             assert "batch" in reference.diagnostics
         result = json.loads(
             (
-                execution_dir
+                tmp_path
+                / "native-streamed-case-results-session"
+                / "streamed-batch"
                 / "assembly-solve-field-batch-result.json"
             ).read_text(encoding="utf-8")
         )
@@ -3993,7 +3954,7 @@ def test_native_executable_streams_per_case_results(monkeypatch, tmp_path):
             )
 
 
-def test_run_native_helper_streaming_spools_output_without_deadlock(monkeypatch, tmp_path):
+def test_run_native_helper_streaming_spools_output_without_deadlock(tmp_path):
     helper = tmp_path / "fake_native_helper.py"
     helper.write_text(
         "from pathlib import Path\n"
@@ -4013,8 +3974,8 @@ def test_run_native_helper_streaming_spools_output_without_deadlock(monkeypatch,
         is_apple_silicon=True,
         swift_path=sys.executable,
         swift_source="test",
-        helper_executable_path=Path(sys.executable),
-        helper_source="test",
+        helper_executable_path=None,
+        helper_source=None,
         backend_dir=tmp_path,
         native_entrypoint=helper,
         native_package_dir=tmp_path / "native_helper",
@@ -4023,10 +3984,6 @@ def test_run_native_helper_streaming_spools_output_without_deadlock(monkeypatch,
         smoke_test_ok=True,
         smoke_test_error=None,
         reasons=(),
-    )
-    monkeypatch.setattr(
-        native, "_native_helper_command",
-        lambda status, *args: [sys.executable, str(helper), *args],
     )
     session = native.MetalNativeStandardSession(
         native.MetalNativeSessionInfo(

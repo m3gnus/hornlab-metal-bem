@@ -144,9 +144,6 @@ class BoundaryLabSession:
     request_or_config: Any | None = None
     default_overrides: dict[str, Any] = field(default_factory=dict)
     _stop: bool = False
-    _cancel: threading.Event | None = field(default=None, init=False, repr=False)
-    _worker: threading.Thread | None = field(default=None, init=False, repr=False)
-    _stream_lock: Any = field(default_factory=threading.RLock, init=False, repr=False)
 
     def solve(
         self,
@@ -209,9 +206,10 @@ class BoundaryLabSession:
     ) -> Iterator[FrequencyResult]:
         from . import solve_multi_source as _solve_multi_source
 
-        # Kept for compatibility; cancellation belongs to each stream's event.
+        # A previous stream (even one that ran to completion) leaves _stop
+        # set; reset so session reuse does not silently truncate to one
+        # frequency.
         self._stop = False
-        cancel = threading.Event()
 
         cfg = self._simulation_config
         if cfg is None:
@@ -230,11 +228,9 @@ class BoundaryLabSession:
         channel_configs = _boundary_lab_channel_configs_by_name(cfg)
 
         def should_stop() -> bool:
-            return cancel.is_set() or (stop_requested is not None and stop_requested())
+            return self._stop or (stop_requested is not None and stop_requested())
 
         def on_frequency_result(index: int, frequency_hz: float, entry: dict[str, Any]) -> bool:
-            if should_stop():
-                return False
             result_queue.put(
                 _frequency_result_from_channel_basis_entry(
                     frequency_hz,
@@ -261,13 +257,7 @@ class BoundaryLabSession:
                 result_queue.put(None)
 
         worker = threading.Thread(target=run, name="hornlab-metal-boundary-lab-solve", daemon=True)
-        with self._stream_lock:
-            # A replacement cannot clear or outlive the previous cancellation.
-            self.close()
-            self._stop = False
-            self._cancel = cancel
-            self._worker = worker
-            worker.start()
+        worker.start()
 
         try:
             while True:
@@ -276,30 +266,18 @@ class BoundaryLabSession:
                     break
                 if isinstance(item, BaseException):
                     raise item
-                if cancel.is_set():
-                    break
                 yield item
                 if should_stop():
-                    cancel.set()
+                    self._stop = True
         finally:
-            cancel.set()
-            if self._cancel is cancel:
-                self._stop = True
-            worker.join()
+            self._stop = True
+            worker.join(timeout=1.0)
 
     def stop(self) -> None:
         self._stop = True
-        if self._cancel is not None:
-            self._cancel.set()
 
     def close(self) -> None:
-        if threading.current_thread() is self._worker:
-            self.stop()
-            return
-        with self._stream_lock:
-            self.stop()
-            if self._worker is not None:
-                self._worker.join()
+        self.stop()
 
     def __enter__(self) -> "BoundaryLabSession":
         return self
