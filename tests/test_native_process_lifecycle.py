@@ -63,7 +63,9 @@ def test_stopping_live_native_group_uses_recorded_pgid(monkeypatch, graceful):
     native._stop_native_process(process, graceful=graceful)
 
     killpg.assert_called_once_with(5678, signal.SIGTERM if graceful else signal.SIGKILL)
-    process.wait.assert_called_once_with(timeout=10.0 if graceful else None)
+    process.wait.assert_called_once_with(
+        timeout=10.0 if graceful else native._NATIVE_PROCESS_KILL_TIMEOUT_S,
+    )
 
 
 def test_stopping_live_native_group_does_not_hide_permission_error(monkeypatch):
@@ -76,6 +78,89 @@ def test_stopping_live_native_group_does_not_hide_permission_error(monkeypatch):
 
     with pytest.raises(PermissionError):
         native._stop_native_process(process)
+
+
+@pytest.mark.parametrize("operation", ["command_timeout", "stream_cancel", "stream_timeout"])
+def test_live_eperm_cleanup_is_bounded_through_native_wrapper(monkeypatch, tmp_path, operation):
+    popen = subprocess.Popen
+    processes = []
+
+    def launch(*args, **kwargs):
+        process = popen(*args, **kwargs)
+        processes.append(process)
+        wait = process.wait
+
+        def bounded_wait(timeout=None):
+            assert timeout is not None, "native cleanup attempted an unbounded wait"
+            return wait(timeout=timeout)
+
+        monkeypatch.setattr(process, "wait", bounded_wait)
+        return process
+
+    monkeypatch.setattr(native.subprocess, "Popen", launch)
+    killpg = Mock(side_effect=PermissionError(1, "Operation not permitted"))
+    monkeypatch.setattr(native.os, "killpg", killpg)
+    command = [sys.executable, "-c", "import time; time.sleep(10)"]
+    status = replace(
+        native.discover_native_runtime(run_smoke_test=False),
+        available=True, reasons=(), helper_executable_path=Path(sys.executable),
+        backend_dir=tmp_path,
+    )
+    session = native.MetalNativeStandardSession(
+        SimpleNamespace(runtime_status=status, manifest_path=tmp_path / "session.json"),
+        None, owns_work_dir=False,
+        runtime_config=native.MetalNativeRuntimeConfig(operation_timeout_s=0.02),
+    )
+    monkeypatch.setattr(native, "_native_helper_command", lambda *args: command)
+
+    try:
+        with pytest.raises((PermissionError, RuntimeError), match="Operation not permitted") as error:
+            if operation == "command_timeout":
+                native._run_native_command(command, cwd=tmp_path, timeout=0.02)
+            else:
+                session._run_native_helper_streaming(
+                    "test", payload_path=tmp_path / "request", result_path=tmp_path / "result",
+                    poll=lambda: operation == "stream_cancel",
+                )
+        assert "Check helper process permissions" in str(error.value)
+        assert len(processes) == 1
+        process = processes[0]
+        assert process.poll() is not None, "direct child survived failed group cleanup"
+        assert all(stream is None or stream.closed for stream in (process.stdin, process.stdout, process.stderr))
+        assert killpg.call_args_list[0] == call(
+            process.pid, signal.SIGTERM if operation == "stream_cancel" else signal.SIGKILL,
+        )
+    finally:
+        for process in processes:
+            process.kill()
+            process.wait(timeout=2.0)
+            for stream in (process.stdin, process.stdout, process.stderr):
+                if stream is not None:
+                    stream.close()
+
+
+@pytest.mark.parametrize("failure", ["kill", "wait"])
+def test_native_wrapper_closes_pipes_when_direct_cleanup_fails(monkeypatch, failure):
+    process = MagicMock(spec=subprocess.Popen)
+    process.pid = 5678
+    process.__enter__.return_value = process
+    process.stdin, process.stdout, process.stderr = Mock(), Mock(), Mock()
+    process.poll.return_value = None
+    process.wait.side_effect = subprocess.TimeoutExpired("helper", 0.1)
+    if failure == "kill":
+        process.kill.side_effect = PermissionError(1, "direct kill denied")
+    group_error = PermissionError(1, "group kill denied")
+    monkeypatch.setattr(native.subprocess, "Popen", Mock(return_value=process))
+    monkeypatch.setattr(native.os, "killpg", Mock(side_effect=group_error))
+
+    with pytest.raises(PermissionError, match="group kill denied"), native._native_helper_process(["helper"]):
+        pass
+
+    process.kill.assert_called_once_with()
+    assert all(kwargs.get("timeout") is not None for args, kwargs in process.wait.call_args_list)
+    process.__exit__.assert_not_called()
+    for stream in (process.stdin, process.stdout, process.stderr):
+        stream.close.assert_called_once_with()
 
 
 @pytest.mark.parametrize("graceful", [False, True])
@@ -106,6 +191,7 @@ def test_stream_stop_handles_eperm_while_helper_exits(monkeypatch, tmp_path):
     process.pid = 5678
     process.poll.return_value = None
     process.__enter__.return_value = process
+    process.stdin = process.stdout = process.stderr = None
 
     def finish(**kwargs):
         process.poll.return_value = 0

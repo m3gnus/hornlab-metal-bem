@@ -30,6 +30,7 @@ _DEFAULT_NATIVE_ENTRYPOINT = "HornlabMetalBemNative.swift"
 _DEFAULT_NATIVE_PACKAGE_DIR = "native_helper"
 _DEFAULT_NATIVE_BINARY_NAME = "HornlabMetalBemNative"
 _DEFAULT_SMOKE_TIMEOUT_S = 20.0
+_NATIVE_PROCESS_KILL_TIMEOUT_S = 1.0
 _NATIVE_HELPER_BUILD_REQUIRED = (
     "Native helper executable not found. Build the native helper with "
     "`swift build -c release` in hornlab_metal_bem/metal/native_helper before "
@@ -67,14 +68,29 @@ def _stop_native_process(process: subprocess.Popen, *, graceful: bool = False) -
                 try:
                     process.wait(timeout=0.1)
                 except subprocess.TimeoutExpired:
-                    raise exc from None
+                    # A denied group signal must not strand the direct child.
+                    # Descendants may still be alive, so report the group
+                    # permission failure even if this bounded fallback works.
+                    try:
+                        process.kill()
+                        process.wait(timeout=_NATIVE_PROCESS_KILL_TIMEOUT_S)
+                    except (OSError, subprocess.TimeoutExpired):
+                        pass
+                    raise PermissionError(
+                        exc.errno,
+                        f"Could not stop the native helper process group ({exc.strerror}). "
+                        "Check helper process permissions and stop any remaining helper "
+                        "processes before retrying.",
+                    ) from exc
             process._native_pgid = None
             return
     elif running:
         (process.terminate if graceful else process.kill)()
     try:
-        process.wait(timeout=10.0 if graceful else None)
+        process.wait(timeout=10.0 if graceful else _NATIVE_PROCESS_KILL_TIMEOUT_S)
     except subprocess.TimeoutExpired:
+        if not graceful:
+            raise
         _stop_native_process(process)
 
 
@@ -82,15 +98,22 @@ def _stop_native_process(process: subprocess.Popen, *, graceful: bool = False) -
 def _native_helper_process(command: list[str], **kwargs: Any):
     # Launch the resolved executable directly. The old Foundation/SwiftPM
     # fallback could create child process groups that escaped this ownership.
-    with subprocess.Popen(command, start_new_session=os.name == "posix", **kwargs) as process:
-        if os.name == "posix":
-            # start_new_session makes this PID the PGID, even if it exits before
-            # an os.getpgid() lookup could record it.
-            process._native_pgid = process.pid
+    process = subprocess.Popen(command, start_new_session=os.name == "posix", **kwargs)
+    if os.name == "posix":
+        # start_new_session makes this PID the PGID, even if it exits before
+        # an os.getpgid() lookup could record it.
+        process._native_pgid = process.pid
+    try:
+        yield process
+    finally:
         try:
-            yield process
-        finally:
             _stop_native_process(process)
+        finally:
+            # Popen.__exit__ waits without a deadline, including when cleanup
+            # failed. Own the pipes explicitly so failures can leave promptly.
+            for stream in (process.stdout, process.stderr, process.stdin):
+                if stream is not None:
+                    stream.close()
 
 
 def _run_native_command(
