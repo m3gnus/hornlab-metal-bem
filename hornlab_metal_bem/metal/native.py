@@ -42,6 +42,10 @@ def _stop_native_process(process: subprocess.Popen, *, graceful: bool = False) -
     """Stop only the private process group created for this helper execution."""
     running = process.poll() is None
     pgid = getattr(process, "_native_pgid", None)
+    # Only our start_new_session launch makes the helper its group leader.
+    # Never signal another group (or all groups via a zero/negative PGID).
+    if pgid != process.pid or not isinstance(pgid, int) or pgid <= 0:
+        pgid = None
     if not running and pgid is None:
         return
     if os.name == "posix" and pgid is not None:
@@ -51,12 +55,21 @@ def _stop_native_process(process: subprocess.Popen, *, graceful: bool = False) -
                 # Probe the recorded group before signalling those descendants.
                 os.killpg(pgid, 0)
             os.killpg(pgid, signal.SIGTERM if graceful else signal.SIGKILL)
+            if not graceful:
+                process._native_pgid = None
         except ProcessLookupError:
-            pass
-        except PermissionError:
+            process._native_pgid = None
+        except PermissionError as exc:
             # macOS can report EPERM for a group that disappeared after poll().
+            # Allow the exiting leader to become waitable before classifying
+            # this as a real permission failure. Do not retry a retired group.
             if process.poll() is None:
-                raise
+                try:
+                    process.wait(timeout=0.1)
+                except subprocess.TimeoutExpired:
+                    raise exc from None
+            process._native_pgid = None
+            return
     elif running:
         (process.terminate if graceful else process.kill)()
     try:

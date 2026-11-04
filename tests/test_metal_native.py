@@ -1318,12 +1318,14 @@ def test_native_standard_session_writes_manifest_and_validates(
     monkeypatch,
     tmp_path,
 ):
-    _write_native_package_binary(tmp_path)
+    binary = _write_native_package_binary(tmp_path)
+    runtime_config = MetalNativeRuntimeConfig(backend_dir=tmp_path)
     monkeypatch.setattr(native.platform, "system", lambda: "Darwin")
     monkeypatch.setattr(native.platform, "machine", lambda: "arm64")
     monkeypatch.setattr(native.shutil, "which", lambda name: "/usr/bin/swift")
 
     def fake_run(command, **kwargs):
+        assert command[0] == str(binary)
         if command[-1] == "--smoke":
             return SimpleNamespace(returncode=0, stdout="", stderr="")
         result_path = Path(_arg_after(command, "validate_session", 2))
@@ -1368,6 +1370,7 @@ def test_native_standard_session_writes_manifest_and_validates(
 
     session = MetalNativeStandardSession.create_session(
         geometry_buffers=buffers,
+        runtime_config=runtime_config,
         work_dir=tmp_path / "native-session",
         session_id="native-test",
     )
@@ -1382,12 +1385,14 @@ def test_native_standard_session_writes_manifest_and_validates(
 
 
 def test_native_symmetry_manifest_and_half_domain_guard(monkeypatch, tmp_path):
-    _write_native_package_binary(tmp_path)
+    binary = _write_native_package_binary(tmp_path)
+    runtime_config = MetalNativeRuntimeConfig(backend_dir=tmp_path)
     monkeypatch.setattr(native.platform, "system", lambda: "Darwin")
     monkeypatch.setattr(native.platform, "machine", lambda: "arm64")
     monkeypatch.setattr(native.shutil, "which", lambda name: "/usr/bin/swift")
 
     def fake_run(command, **kwargs):
+        assert command[0] == str(binary)
         if command[-1] == "--smoke":
             return SimpleNamespace(returncode=0, stdout="", stderr="")
         result_path = Path(_arg_after(command, "validate_session", 2))
@@ -1408,6 +1413,7 @@ def test_native_symmetry_manifest_and_half_domain_guard(monkeypatch, tmp_path):
 
     session = MetalNativeStandardSession.create_session(
         geometry_buffers=_tiny_yz_half_buffers(),
+        runtime_config=runtime_config,
         work_dir=tmp_path / "native-symmetry-session",
         session_id="native-symmetry-test",
         symmetry_plane="yz",
@@ -1420,6 +1426,7 @@ def test_native_symmetry_manifest_and_half_domain_guard(monkeypatch, tmp_path):
 
     quarter_session = MetalNativeStandardSession.create_session(
         geometry_buffers=_tiny_yz_xz_quarter_buffers(),
+        runtime_config=runtime_config,
         work_dir=tmp_path / "native-quarter-symmetry-session",
         session_id="native-quarter-symmetry-test",
         symmetry_plane="yz+xz",
@@ -1434,6 +1441,7 @@ def test_native_symmetry_manifest_and_half_domain_guard(monkeypatch, tmp_path):
 
     xy_session = MetalNativeStandardSession.create_session(
         geometry_buffers=_tiny_xy_half_buffers(),
+        runtime_config=runtime_config,
         work_dir=tmp_path / "native-xy-symmetry-session",
         session_id="native-xy-symmetry-test",
         symmetry_plane="xy",
@@ -1494,12 +1502,14 @@ def test_open_mouth_reduced_mesh_needs_check_open_edges_disabled():
 
 
 def test_native_standard_session_invokes_compiled_assembly(monkeypatch, tmp_path):
-    _write_native_package_binary(tmp_path)
+    binary = _write_native_package_binary(tmp_path)
+    runtime_config = MetalNativeRuntimeConfig(backend_dir=tmp_path)
     monkeypatch.setattr(native.platform, "system", lambda: "Darwin")
     monkeypatch.setattr(native.platform, "machine", lambda: "arm64")
     monkeypatch.setattr(native.shutil, "which", lambda name: "/usr/bin/swift")
 
     def fake_run(command, **kwargs):
+        assert command[0] == str(binary)
         if command[-1] == "--smoke":
             return SimpleNamespace(returncode=0, stdout="", stderr="")
         if "assemble_standard_neumann" in command:
@@ -1562,6 +1572,7 @@ def test_native_standard_session_invokes_compiled_assembly(monkeypatch, tmp_path
 
     session = MetalNativeStandardSession.create_session(
         geometry_buffers=buffers,
+        runtime_config=runtime_config,
         work_dir=tmp_path / "native-session",
         session_id="native-test",
     )
@@ -1587,7 +1598,8 @@ def test_native_standard_session_invokes_compiled_assembly(monkeypatch, tmp_path
 
 
 def test_native_standard_session_invokes_compiled_batch_assembly(monkeypatch, tmp_path):
-    _write_native_package_binary(tmp_path)
+    binary = _write_native_package_binary(tmp_path)
+    runtime_config = MetalNativeRuntimeConfig(backend_dir=tmp_path)
     monkeypatch.setattr(native.platform, "system", lambda: "Darwin")
     monkeypatch.setattr(native.platform, "machine", lambda: "arm64")
     monkeypatch.setattr(native.shutil, "which", lambda name: "/usr/bin/swift")
@@ -1595,6 +1607,7 @@ def test_native_standard_session_invokes_compiled_batch_assembly(monkeypatch, tm
     calls = []
 
     def fake_run(command, **kwargs):
+        assert command[0] == str(binary)
         calls.append(command)
         if command[-1] == "--smoke":
             return SimpleNamespace(returncode=0, stdout="", stderr="")
@@ -1646,6 +1659,7 @@ def test_native_standard_session_invokes_compiled_batch_assembly(monkeypatch, tm
 
     session = MetalNativeStandardSession.create_session(
         geometry_buffers=_tiny_geometry_buffers(),
+        runtime_config=runtime_config,
         work_dir=tmp_path / "native-session",
         session_id="native-test",
     )

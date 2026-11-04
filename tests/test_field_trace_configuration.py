@@ -1,6 +1,8 @@
 """Replay configuration correspondence; no native helper or kernels run."""
 
+import sys
 from dataclasses import replace
+from pathlib import Path
 from types import SimpleNamespace
 
 import numpy as np
@@ -22,7 +24,10 @@ def test_replay_uses_solve_complete_image_validation(monkeypatch, tmp_path, comp
         info=MeshInfo(4, 4, {1: "body"}, (vertices.min(axis=0), vertices.max(axis=0))),
     )
     original = mesh.grid.vertices.tobytes()
-    runtime = replace(native.discover_native_runtime(run_smoke_test=False), available=True, reasons=())
+    runtime = replace(
+        native.discover_native_runtime(run_smoke_test=False), available=True, reasons=(),
+        helper_executable_path=Path(sys.executable),
+    )
     monkeypatch.setattr(sweep, "_discover_runtime_smoke_cached", lambda: runtime)
     real, imag = tmp_path / "real.bin", tmp_path / "imag.bin"
     np.array([1.25, -2.5], dtype="<f4").tofile(real)

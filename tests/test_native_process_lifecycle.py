@@ -10,7 +10,7 @@ import time
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import MagicMock, Mock, call
 
 import pytest
 
@@ -38,7 +38,7 @@ def test_stopping_finished_unowned_helper_is_noop(monkeypatch, graceful):
 @pytest.mark.parametrize("exited_before_stop", [False, True])
 def test_stopping_native_group_ignores_eperm_after_exit(monkeypatch, exited_before_stop):
     process = Mock(spec=subprocess.Popen)
-    process.pid = 1234
+    process.pid = 5678
     process._native_pgid = 5678
     process.poll.return_value = 0
     if not exited_before_stop:
@@ -54,7 +54,7 @@ def test_stopping_native_group_ignores_eperm_after_exit(monkeypatch, exited_befo
 @pytest.mark.parametrize("graceful", [False, True])
 def test_stopping_live_native_group_uses_recorded_pgid(monkeypatch, graceful):
     process = Mock(spec=subprocess.Popen)
-    process.pid = 1234
+    process.pid = 5678
     process._native_pgid = 5678
     process.poll.return_value = None
     killpg = Mock()
@@ -68,13 +68,113 @@ def test_stopping_live_native_group_uses_recorded_pgid(monkeypatch, graceful):
 
 def test_stopping_live_native_group_does_not_hide_permission_error(monkeypatch):
     process = Mock(spec=subprocess.Popen)
-    process.pid = 1234
+    process.pid = 5678
     process._native_pgid = 5678
     process.poll.return_value = None
+    process.wait.side_effect = subprocess.TimeoutExpired("helper", 0.1)
     monkeypatch.setattr(native.os, "killpg", Mock(side_effect=PermissionError(1, "Operation not permitted")))
 
     with pytest.raises(PermissionError):
         native._stop_native_process(process)
+
+
+@pytest.mark.parametrize("graceful", [False, True])
+def test_eperm_waits_for_exiting_helper_without_retrying_group(monkeypatch, graceful):
+    process = Mock(spec=subprocess.Popen)
+    process.pid = process._native_pgid = 5678
+    process.poll.return_value = None
+
+    def finish(**kwargs):
+        process.poll.return_value = 0
+        return 0
+
+    process.wait.side_effect = finish
+    killpg = Mock(side_effect=PermissionError(1, "Operation not permitted"))
+    monkeypatch.setattr(native.os, "killpg", killpg)
+
+    native._stop_native_process(process, graceful=graceful)
+    native._stop_native_process(process)
+
+    killpg.assert_called_once_with(5678, signal.SIGTERM if graceful else signal.SIGKILL)
+    process.wait.assert_called_once_with(timeout=0.1)
+    process.kill.assert_not_called()
+    process.terminate.assert_not_called()
+
+
+def test_stream_stop_handles_eperm_while_helper_exits(monkeypatch, tmp_path):
+    process = MagicMock(spec=subprocess.Popen)
+    process.pid = 5678
+    process.poll.return_value = None
+    process.__enter__.return_value = process
+
+    def finish(**kwargs):
+        process.poll.return_value = 0
+        return 0
+
+    process.wait.side_effect = finish
+    monkeypatch.setattr(native.subprocess, "Popen", Mock(return_value=process))
+    killpg = Mock(side_effect=PermissionError(1, "Operation not permitted"))
+    monkeypatch.setattr(native.os, "killpg", killpg)
+    status = replace(
+        native.discover_native_runtime(run_smoke_test=False),
+        available=True, reasons=(), helper_executable_path=Path(sys.executable),
+        backend_dir=tmp_path,
+    )
+    session = native.MetalNativeStandardSession(
+        SimpleNamespace(runtime_status=status, manifest_path=tmp_path / "session.json"),
+        None, owns_work_dir=False, runtime_config=None,
+    )
+
+    assert session._run_native_helper_streaming(
+        "test", payload_path=tmp_path / "request", result_path=tmp_path / "result",
+        poll=lambda: True,
+    ) is False
+
+    killpg.assert_called_once_with(5678, signal.SIGTERM)
+    process.wait.assert_called_once_with(timeout=0.1)
+
+
+@pytest.mark.parametrize("pgid", [0, -1, 1234])
+@pytest.mark.parametrize("graceful", [False, True])
+def test_invalid_group_ownership_only_stops_helper(monkeypatch, pgid, graceful):
+    process = Mock(spec=subprocess.Popen)
+    process.pid = 5678
+    process._native_pgid = pgid
+    process.poll.return_value = None
+    killpg = Mock()
+    monkeypatch.setattr(native.os, "killpg", killpg)
+
+    native._stop_native_process(process, graceful=graceful)
+
+    killpg.assert_not_called()
+    (process.terminate if graceful else process.kill).assert_called_once_with()
+
+
+@pytest.mark.parametrize("error", [ProcessLookupError, PermissionError])
+def test_finished_group_is_not_probed_again(monkeypatch, error):
+    process = Mock(spec=subprocess.Popen)
+    process.pid = process._native_pgid = 5678
+    process.poll.return_value = 0
+    killpg = Mock(side_effect=error())
+    monkeypatch.setattr(native.os, "killpg", killpg)
+
+    native._stop_native_process(process, graceful=True)
+    native._stop_native_process(process)
+
+    killpg.assert_called_once_with(5678, 0)
+
+
+def test_group_disappearing_between_probe_and_signal_is_not_retried(monkeypatch):
+    process = Mock(spec=subprocess.Popen)
+    process.pid = process._native_pgid = 5678
+    process.poll.return_value = 0
+    killpg = Mock(side_effect=[None, ProcessLookupError()])
+    monkeypatch.setattr(native.os, "killpg", killpg)
+
+    native._stop_native_process(process, graceful=True)
+    native._stop_native_process(process)
+
+    assert killpg.call_args_list == [call(5678, 0), call(5678, signal.SIGTERM)]
 
 
 @pytest.mark.parametrize("graceful", [False, True])
