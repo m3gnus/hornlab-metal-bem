@@ -278,13 +278,17 @@ def test_stopping_unowned_live_helper_does_not_signal_group(monkeypatch, gracefu
 
 
 @pytest.mark.parametrize("returncode", [0, 1])
-def test_exited_launcher_cannot_hold_unbounded_operation_open(tmp_path, returncode):
+@pytest.mark.parametrize("timeout", [None, 0.2])
+@pytest.mark.parametrize("deny_group_probe", [False, True])
+def test_exited_launcher_cannot_hold_operation_open(
+    monkeypatch, tmp_path, returncode, timeout, deny_group_probe,
+):
     pid_path = tmp_path / "child.pid"
     launcher = tmp_path / "launcher.py"
     child = (
         "import os, pathlib, time\n"
         f"pathlib.Path({str(pid_path)!r}).write_text(str(os.getpid()))\n"
-        "time.sleep(10)\n"
+        "while True: time.sleep(60)\n"
     )
     launcher.write_text(
         "import pathlib, subprocess, sys, time\n"
@@ -295,10 +299,37 @@ def test_exited_launcher_cannot_hold_unbounded_operation_open(tmp_path, returnco
     )
     finished = threading.Event()
     results = []
+    errors = []
+    processes = []
+    drains = []
+    popen = subprocess.Popen
+
+    def launch(*args, **kwargs):
+        process = popen(*args, **kwargs)
+        processes.append(process)
+        # Enter pipe draining with an exited leader and a live descendant.
+        process.wait(timeout=2.0)
+        communicate = process.communicate
+        started = time.monotonic()
+
+        def capture(**kwargs):
+            drains.append((time.monotonic() - started, kwargs.get("timeout")))
+            return communicate(**kwargs)
+
+        monkeypatch.setattr(process, "communicate", capture)
+        return process
+
+    monkeypatch.setattr(native.subprocess, "Popen", launch)
+    monkeypatch.setattr(native, "_NATIVE_PROCESS_KILL_TIMEOUT_S", 0.2)
+    if deny_group_probe:
+        killpg = Mock(side_effect=PermissionError(1, "Operation not permitted"))
+        monkeypatch.setattr(native.os, "killpg", killpg)
 
     def run():
         try:
-            results.append(native._run_native_command([sys.executable, str(launcher)], cwd=tmp_path, timeout=None))
+            results.append(native._run_native_command([sys.executable, str(launcher)], cwd=tmp_path, timeout=timeout))
+        except (RuntimeError, OSError, subprocess.TimeoutExpired) as exc:
+            errors.append(exc)
         finally:
             finished.set()
 
@@ -306,8 +337,27 @@ def test_exited_launcher_cannot_hold_unbounded_operation_open(tmp_path, returnco
     worker.start()
     try:
         assert finished.wait(1.0), "exited launcher's descendant still holds output pipes open"
-        assert results[0].returncode == returncode
-        assert results[0].stdout == "launcher ended\n"
+        assert len(processes) == 1
+        process = processes[0]
+        assert process.returncode == returncode
+        assert process.stdout.closed and process.stderr.closed
+        assert len(drains) == 2
+        elapsed, drain_timeout = drains[-1]
+        assert drain_timeout is not None
+        assert 0.0 <= drain_timeout <= native._NATIVE_PROCESS_KILL_TIMEOUT_S
+        if timeout is not None:
+            assert elapsed + drain_timeout <= timeout + 0.01
+        if deny_group_probe:
+            assert not results, "incomplete cleanup must not report successful completion"
+            assert len(errors) == 1
+            assert isinstance(errors[0], RuntimeError)
+            assert "cleanup" in str(errors[0]) and "pipes" in str(errors[0])
+            assert "Stop any remaining helper processes" in str(errors[0])
+            killpg.assert_called_once_with(process.pid, 0)
+        else:
+            assert not errors
+            assert results[0].returncode == returncode
+            assert results[0].stdout == "launcher ended\n"
     finally:
         if pid_path.exists():
             try:

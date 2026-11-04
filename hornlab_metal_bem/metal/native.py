@@ -136,7 +136,17 @@ def _run_native_command(
                     # EOF can outlive the launcher when descendants inherit
                     # its pipes. Finish ownership before waiting for that EOF.
                     _stop_native_process(process)
-                    stdout, stderr = process.communicate()
+                    drain_timeout = _NATIVE_PROCESS_KILL_TIMEOUT_S
+                    if deadline is not None:
+                        drain_timeout = min(drain_timeout, max(0.0, deadline - time.monotonic()))
+                    try:
+                        stdout, stderr = process.communicate(timeout=drain_timeout)
+                    except subprocess.TimeoutExpired as drain_error:
+                        raise RuntimeError(
+                            "Could not finish native helper cleanup: output pipes remained "
+                            "open after the helper exited. Stop any remaining helper processes "
+                            "and check helper process permissions before retrying."
+                        ) from drain_error
                     break
                 if deadline is not None and time.monotonic() >= deadline:
                     raise subprocess.TimeoutExpired(
