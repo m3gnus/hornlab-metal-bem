@@ -68,8 +68,7 @@ def test_source_preparation_runs_binary_directly_and_preserves_output(
         "binary.chmod(0o755)\n"
     )
     builder.chmod(0o755)
-    # This stand-in speaks the one-shot protocol, including its polled variant.
-    config = native.replace(source_runtime, swift_executable=str(builder), persistent_helper=False)
+    config = native.replace(source_runtime, swift_executable=str(builder))
     manifest = tmp_path / "session.json"
     manifest.write_text("{}")
     result_path = tmp_path / "result.json"
@@ -79,16 +78,16 @@ def test_source_preparation_runs_binary_directly_and_preserves_output(
         status = native.discover_native_runtime(config)
     else:
         status = native.discover_native_runtime(config, run_smoke_test=True)
-        with native.MetalNativeStandardSession(
-            SimpleNamespace(runtime_status=status, manifest_path=manifest, work_dir=tmp_path),
+        session = native.MetalNativeStandardSession(
+            SimpleNamespace(runtime_status=status, manifest_path=manifest),
             None, owns_work_dir=False, runtime_config=config,
-        ) as session:
-            if operation == "one_shot":
-                session._run_native_helper("test", payload_path=manifest, result_path=result_path)
-            else:
-                assert session._run_native_helper_streaming(
-                    "test", payload_path=manifest, result_path=result_path, poll=lambda: False,
-                )
+        )
+        if operation == "one_shot":
+            session._run_native_helper("test", payload_path=manifest, result_path=result_path)
+        else:
+            assert session._run_native_helper_streaming(
+                "test", payload_path=manifest, result_path=result_path, poll=lambda: False,
+            )
 
     assert status.available, status.reasons
     assert status.helper_executable_path == binary
