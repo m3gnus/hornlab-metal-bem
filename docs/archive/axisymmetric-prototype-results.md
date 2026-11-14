@@ -1,5 +1,8 @@
 # Axisymmetric qualification prototype (historical)
 
+> Archived 14 Nov 2026: superseded by the removal of the CircSym solver (2026-09-28);
+> no current document replaces it.
+
 Historical record: the CircSym implementation was removed on 2026-09-28. The results below do not describe a supported solver path.
 
 Date: 2026-09-09. Status: **positive geometry and qualification-infrastructure

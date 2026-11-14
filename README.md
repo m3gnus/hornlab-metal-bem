@@ -406,6 +406,15 @@ For implementation details, see:
 
 - [Architecture](docs/architecture.md)
 - [Native IPC contract](docs/native-ipc.md)
+- [Capability report schema](docs/capabilities-schema.md), shared with
+  `hornlab-bempp-bem`, which carries an identical copy
+- [BEAT compiled inputs](docs/BEAT-INPUT-COMPATIBILITY.md)
+- Plans: [experimental Burton–Miller rigid ground](docs/bm-ground-qualification.md),
+  [retained field geometry and persistent helper](docs/field-replay-plan.md),
+  [general FEM regions](docs/fem-region-plan.md)
+- [Release notes](CHANGELOG.md)
+- [Archive](docs/archive/): historical records, such as the removed axisymmetric
+  prototype's results
 
 ## Boundary Lab Backend
 
