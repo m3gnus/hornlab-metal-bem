@@ -408,7 +408,7 @@ For implementation details, see:
 - [Native IPC contract](docs/native-ipc.md)
 - [Capability report schema](docs/capabilities-schema.md), shared with
   `hornlab-bempp-bem`, which carries an identical copy
-- [BEAT compiled inputs](docs/BEAT-INPUT-COMPATIBILITY.md)
+- [BEAT compiled inputs](docs/beat-input-compatibility.md)
 - Plans: [experimental Burton–Miller rigid ground](docs/bm-ground-qualification.md),
   [retained field geometry and persistent helper](docs/field-replay-plan.md),
   [general FEM regions](docs/fem-region-plan.md)
@@ -441,5 +441,5 @@ transducers, off/x/xy/ground images and BEAT's exterior output quantities.
 `MetalEngineWorker` speaks BEAT worker protocol v1 and returns BEAT
 `system_result` v2 records, so a client of BEAT's `EngineWorker` can swap in
 this solver for exterior jobs. Legacy APIs remain unchanged. See
-[input compatibility](docs/BEAT-INPUT-COMPATIBILITY.md) for supported physics,
+[input compatibility](docs/beat-input-compatibility.md) for supported physics,
 installation and result format.
