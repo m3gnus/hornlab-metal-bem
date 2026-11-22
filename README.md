@@ -157,40 +157,6 @@ comparison inside the mesh's resolution limit or it measures nothing.
 native session carries one image-plane set) or with the coupled
 infinite-baffle `aperture_tag`; both combinations refuse in `SolveConfig`.
 
-## Several Bodies In One Domain
-
-`combine_bodies()` places multiple closed bodies into a single exterior domain,
-where they couple through the kernel like any other elements — a boundary
-integral operator pairs elements, not connected components.
-
-```python
-from hornlab_metal_bem import BodyPlacement, combine_bodies, rotation_matrix
-
-scene = combine_bodies([
-    BodyPlacement(top, name="top"),
-    BodyPlacement(
-        sub,
-        translation_m=(0.0, 0.0, -0.9),
-        rotation=rotation_matrix([0.0, 0.0, 1.0], 12.0),
-        tag_map={1: 11, 2: 12},          # keep this body's tags distinct
-        name="sub",
-    ),
-])
-result = solve(scene.mesh, native_config(
-    ground_plane="xy", velocity_sources={2: 1.0, 12: 1.0}))
-```
-
-`tag_map` is what keeps `velocity_sources` able to address one body rather than
-both: two cabinets that each arrive tagged `{1: rigid, 2: throat}` would
-otherwise merge into one indistinguishable pair of tags. A collision between
-bodies is an error rather than a silent merge. Improper (reflecting) rotations
-are refused because they invert outward winding, which the loader cannot detect
-once several bodies are summed into one signed volume. Vertices are never
-merged between bodies, so touching cabinets stay two closed surfaces.
-
-`CombinedMesh` carries `body_ids` (per triangle), `tag_maps`, `body_names`, and
-`tags_for(body)` back out.
-
 ## Configuration
 
 Use `native_config(**overrides)` to create a supported Metal configuration.

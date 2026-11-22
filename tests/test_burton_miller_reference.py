@@ -6,7 +6,7 @@ import numpy as np
 import pytest
 from scipy.special import spherical_jn, spherical_yn
 
-from hornlab_metal_bem.burton_miller_reference import (
+from burton_miller_reference import (
     _geometry, _rule, _source_rule_at_x,
     assemble_burton_miller_reference, evaluate_burton_miller_exterior,
 )

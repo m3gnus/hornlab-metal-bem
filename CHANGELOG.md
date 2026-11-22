@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Breaking change (minor before 1.0): remove unused public API with no known caller: `combine_bodies`, `BodyPlacement`, `CombinedMesh` and `rotation_matrix` (`assembly.py`); `metal.MetalBemBackend`, `MetalBemContext` and `DenseBieSystem` (`metal/backend.py`); and `losses.py`. The Burton-Miller test oracle `burton_miller_reference.py` moves to `tests/` and no longer ships in the package. Solver output is unchanged.
 - Add opt-in Burton-Miller ground-plane support; refuse Burton-Miller multi-source solves early; reuse field geometry between field evaluations.
 - Reject a false GMRES success and degenerate geometry, and reuse Jacobi factors.
 - Native helper process handling (3-4 Nov): the helper is launched directly so cancellation owns it, native streams, cancellation and process trees are owned per operation, helper cleanup after EPERM and pipe draining are bounded by the operation deadline, and source-only installs keep working. Two of these commits were later withheld or excluded pending qualification (`722ed50`, `80a2d5e`); check `git log` for the net state before relying on this entry.

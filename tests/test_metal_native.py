@@ -10,15 +10,11 @@ import numpy as np
 import pytest
 
 from hornlab_metal_bem.metal import (
-    MetalBemBackend,
-    MetalBemContext,
     MetalNativeRuntimeConfig,
     MetalNativeStandardSession,
     discover_native_runtime,
     validate_session_with_native_helper,
 )
-from hornlab_metal_bem.metal.backend import DenseBieSystem
-from hornlab_metal_bem.metal import backend as metal_backend
 from hornlab_metal_bem.metal import native
 from hornlab_metal_bem.metal.geometry import build_metal_geometry_buffers
 from hornlab_metal_bem.metal.geometry import MetalGeometryError
@@ -4618,75 +4614,6 @@ def test_native_config_defaults_to_packaged_helper_directory():
     config = MetalNativeRuntimeConfig()
 
     assert config.resolved_backend_dir == Path(native.__file__).resolve().parent
-
-
-def test_metal_bem_backend_wraps_native_session_without_routing(monkeypatch):
-    class FakeInfo:
-        session_id = "adapter-test"
-
-    class FakeResult:
-        session_id = "adapter-test"
-        frequency_hz = 100.0
-        matrix_real_f32 = Path("A_re.bin")
-        matrix_imag_f32 = Path("A_im.bin")
-        rhs_real_f32 = Path("rhs_re.bin")
-        rhs_imag_f32 = Path("rhs_im.bin")
-        matrix_shape = (4, 4)
-        rhs_shape = (4,)
-        matrix_layout = "row_major_c"
-
-    class FakeSession:
-        info = FakeInfo()
-        closed = False
-
-        def validate_contract(self):
-            return {"status": "ok"}
-
-        def assemble_standard_neumann(self, frequency_hz, k_real, neumann, **kwargs):
-            assert frequency_hz == 100.0
-            assert neumann.shape == (2,)
-            return FakeResult()
-
-        def evaluate_standard_exterior(self, *args, **kwargs):
-            return "field-result"
-
-        def close(self):
-            self.closed = True
-
-    fake_session = FakeSession()
-
-    monkeypatch.setattr(
-        metal_backend.MetalNativeStandardSession,
-        "create_session",
-        lambda **kwargs: fake_session,
-    )
-
-    context = MetalBemBackend().create_context(geometry_buffers=object())
-    try:
-        assert isinstance(context, MetalBemContext)
-        assert context.session_id == "adapter-test"
-        assert context.validate_contract() == {"status": "ok"}
-
-        system = context.assemble_standard_neumann(
-            100.0,
-            1.8318326,
-            np.array([1.0 + 0.0j, 0.0 + 0.5j], dtype=np.complex64),
-        )
-
-        assert isinstance(system, DenseBieSystem)
-        assert system.matrix_shape == (4, 4)
-        assert system.matrix_layout == "row_major_c"
-        assert context.evaluate_field_batch(
-            100.0,
-            1.8318326,
-            np.zeros(4, dtype=np.complex64),
-            np.zeros(2, dtype=np.complex64),
-            np.zeros((3, 1), dtype=np.float32),
-        ) == "field-result"
-    finally:
-        context.close()
-
-    assert fake_session.closed is True
 
 
 def _solve_robin_surface_pressure(

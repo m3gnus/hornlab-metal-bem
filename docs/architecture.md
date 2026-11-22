@@ -44,9 +44,9 @@ pressure reductions.
 ### Burton–Miller reference
 
 `SolveConfig(formulation="burton_miller")` names an opt-in, real-wavenumber
-exterior prescribed-Neumann formulation. For small triangle meshes,
-`burton_miller_reference.assemble_burton_miller_reference()` returns the
-individual Galerkin blocks and the system
+exterior prescribed-Neumann formulation. For small triangle meshes, the test
+oracle `tests/burton_miller_reference.py` (`assemble_burton_miller_reference()`)
+returns the individual Galerkin blocks and the system
 `(½M − D + ηH)p = [−S − η(K′ + ½M₁₀)]q`, with `η = i/k`. The outgoing Green
 function is `exp(ikr)/(4πr)` under the package's `exp(-iωt)` time convention;
 outward velocity gives `q = +iρωv_n`. `H` uses the weak surface-curl product

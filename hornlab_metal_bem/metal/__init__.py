@@ -6,7 +6,6 @@ from .geometry import (
     MetalGeometryError,
     build_metal_geometry_buffers,
 )
-from .backend import DenseBieSystem, MetalBemBackend, MetalBemContext
 from .native import (
     MetalNativeRuntimeConfig,
     MetalNativeRuntimeStatus,
@@ -40,14 +39,11 @@ __all__ = [
     "AssemblyPayload",
     "BinaryArrayDescriptor",
     "DenseAssemblyResult",
-    "DenseBieSystem",
     "FieldPayload",
     "FieldResult",
     "GeometryPayload",
     "MetalGeometryBuffers",
     "MetalGeometryError",
-    "MetalBemBackend",
-    "MetalBemContext",
     "MetalNativeRuntimeConfig",
     "MetalNativeRuntimeStatus",
     "MetalNativeSessionInfo",

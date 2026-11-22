@@ -19,12 +19,6 @@ from .config import (
     TaperProfile,
     VelocityMode,
 )
-from .assembly import (
-    BodyPlacement,
-    CombinedMesh,
-    combine_bodies,
-    rotation_matrix,
-)
 from .field_traces import evaluate_exterior_from_traces
 from .mesh import LoadedMesh, MeshError, load_mesh
 from .observation import ObservationFrame, infer_frame
@@ -40,10 +34,6 @@ __all__ = [
     "solve",
     "solve_frequencies",
     "solve_multi_source",
-    "combine_bodies",
-    "rotation_matrix",
-    "BodyPlacement",
-    "CombinedMesh",
     "evaluate_exterior_from_traces",
     "load_mesh",
     "SolveConfig",

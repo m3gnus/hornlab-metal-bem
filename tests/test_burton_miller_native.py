@@ -17,7 +17,7 @@ import pytest
 from scipy.special import spherical_jn, spherical_yn
 
 import hornlab_metal_bem as bem
-from hornlab_metal_bem.burton_miller_reference import (
+from burton_miller_reference import (
     assemble_burton_miller_reference,
     evaluate_burton_miller_exterior,
 )

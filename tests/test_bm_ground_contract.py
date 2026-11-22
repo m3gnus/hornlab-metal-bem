@@ -9,7 +9,7 @@ import numpy as np
 import pytest
 
 from hornlab_metal_bem import SolveConfig, capabilities
-from hornlab_metal_bem.burton_miller_reference import assemble_burton_miller_reference
+from burton_miller_reference import assemble_burton_miller_reference
 from hornlab_metal_bem.config import GROUND_PLANE_NORMAL_AXIS
 from hornlab_metal_bem.metal.native import MetalNativeStandardSession
 from tests.test_ground_plane_validation import _buffers, _tetra
