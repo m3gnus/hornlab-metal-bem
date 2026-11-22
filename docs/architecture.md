@@ -229,8 +229,10 @@ testable:
   session work directories, writes operation manifests and binary inputs, calls
   the helper, reads result manifests, and cleans temporary artifacts unless
   asked to keep them.
-- `metal/HornlabMetalBemNative.swift` is the Swift script entrypoint used as a
-  fallback. It runs the SwiftPM helper package.
+- `metal/HornlabMetalBemNative.swift` is a Swift script that runs the SwiftPM
+  helper package. Operations never use it: they run the prepared or packaged
+  helper executable (see `native-ipc.md`). Its name and hash appear in
+  diagnostics only.
 - `metal/native_helper/Sources/HornlabMetalBemNative/main.swift` is the helper
   implementation. It validates manifests, runs Metal kernels, calls Accelerate
   dense solve, writes binary outputs, and returns result manifests.
