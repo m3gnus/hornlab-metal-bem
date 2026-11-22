@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Add opt-in Burton-Miller ground-plane support; refuse Burton-Miller multi-source solves early; reuse field geometry between field evaluations.
+- Reject a false GMRES success and degenerate geometry, and reuse Jacobi factors.
+- Native helper process handling (3-4 Nov): the helper is launched directly so cancellation owns it, native streams, cancellation and process trees are owned per operation, helper cleanup after EPERM and pipe draining are bounded by the operation deadline, and source-only installs keep working. Two of these commits were later withheld or excluded pending qualification (`722ed50`, `80a2d5e`); check `git log` for the net state before relying on this entry.
+
 ## 0.2.2 — 2026-11-03
 
 - Widen `solve_compiled` to BEAT's exterior solve contract. New: compiled-system v3 exterior `electrodynamic_transducer` components (Re, Le, Bl, Mmd, Cms, Rms, optional semi-inductance and lumped sealed rear chamber; undriven coils shorted) coupled through a float64 host network around the BEM motion basis; `x`, `xy` and `ground` image modes (mapped to `native_symmetry_plane="yz"`/`"yz+xz"` and `ground_plane="xz"`, with `ground_plane_min_clearance_m`); mixed `uniform_normal`/`rigid_translation` sources and `boundary_motion_weights`; `exp(+i omega t)` results; several BEM meshes in the exterior region (colliding physical tags are renumbered); repeated frequencies; and the outputs `radiation_impedance`, `radiation_impedance_matrix` (with BEAT's metadata), `bem_boundary_pressure`, `bem_boundary_neumann`, `diaphragm_velocity` and `voice_coil_current`. BEAT's default `quadrature_order`/`singular_order` (4) are accepted; the native corrected rules still apply.
@@ -12,6 +16,7 @@
 - `radiation_impedance` on a transducer-only system returns an empty radiator axis, as BEAT does, instead of failing.
 - Ideal-source requests that need no loads or boundary pressure no longer request or allocate surface-pressure traces.
 - Add `MetalEngineWorker`, `solve_events`, `result_records` and `worker_announcement`: BEAT worker protocol v1 (ready/status/result/completed/cancelled/failed events) and `system_result` v2 records, accepted by BEAT's own negotiation and event validators. The announcement carries `implementation: hornlab-metal-bem`.
+
 ## 0.2.1 — 2026-10-03
 
 - Fix intermittent NaN in the native helper on coupled infinite-baffle solves with a large aperture (about 1,500 aperture triangles). Accelerate's legacy LAPACK entry points (`cgesv_`, `zgesv_`, and the rest of the `__CLPK_*` interface) returned NaN when called concurrently from the helper's 6-way solve pipeline alongside `zgesv`/`cgemm`; the helper then aborted without a message. The helper now uses Accelerate's current LAPACK/BLAS (`ACCELERATE_NEW_LAPACK`, the `$NEWLAPACK` entry points): no failures in thousands of stress solves, results within float32 rounding of the legacy entry points, speed unchanged.
