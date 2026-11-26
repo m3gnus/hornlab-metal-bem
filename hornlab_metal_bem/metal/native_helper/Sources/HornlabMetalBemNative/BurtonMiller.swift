@@ -1092,6 +1092,20 @@ func assembleBurtonMillerMetal(
     geom: Geometry, neumann: [Complex32], k: Float,
     residentContext: ResidentMetalContext? = nil
 ) throws -> AssemblyRun {
+    try assembleBurtonMillerMetal(
+        geom: geom, neumanns: [neumann], k: k, residentContext: residentContext
+    ).run
+}
+
+/// One Burton-Miller operator with one RHS per source column. The pair
+/// coefficients of B do not depend on the drive, so every column reuses the
+/// same GPU pass and the same float64 singular and near blocks. `run.arrays`
+/// holds column 0; `extraRhs` holds columns 1...
+func assembleBurtonMillerMetal(
+    geom: Geometry, neumanns: [[Complex32]], k: Float,
+    residentContext: ResidentMetalContext? = nil
+) throws -> (run: AssemblyRun, extraRhs: [(re: [Float], im: [Float])]) {
+    if neumanns.isEmpty { try fail("burton_miller requires at least one source") }
     if !k.isFinite || k <= 0 { try fail("burton_miller requires positive real k") }
     if geom.apertureTag != nil {
         try fail("burton_miller does not support coupled infinite-baffle solves")
@@ -1114,7 +1128,7 @@ func assembleBurtonMillerMetal(
         cacheReused = false
     }
     let gpu = try context.beginBurtonMillerFarField(
-        neumann: neumann, k: k, excluded: cache.excluded, maskSlots: cache.maskSlots
+        neumanns: neumanns, k: k, excluded: cache.excluded, maskSlots: cache.maskSlots
     )
     let kd = Double(k)
     let settings = BMQuadratureSettings.standard
@@ -1159,29 +1173,32 @@ func assembleBurtonMillerMetal(
     let nearSeconds = CFAbsoluteTimeGetCurrent()-nearStart
 
     let far = try context.finishBurtonMillerFarField(
-        commandBuffer: gpu.commandBuffer, slot: gpu.slot
+        commandBuffer: gpu.commandBuffer, slot: gpu.slot,
+        rhsRe: gpu.rhsRe, rhsIm: gpu.rhsIm, sourceCount: neumanns.count
     )
     let applyStart = CFAbsoluteTimeGetCurrent()
     let n = geom.p1DofCount
-    var aRe = far.arrays.aRe
-    var aIm = far.arrays.aIm
-    var rhsRe = far.arrays.rhsRe
-    var rhsIm = far.arrays.rhsIm
+    var aRe = far.aRe
+    var aIm = far.aIm
+    var rhsRe = far.rhs.map { $0.re }
+    var rhsIm = far.rhs.map { $0.im }
     let weight = Double(cache.masks.count)
     var evaluations = 0
     var gradedPairs = 0
     var leaves = 0
     var depthLimited = 0
     func apply(_ block: BMBlock, test: Int, trial: Int) {
-        let q = neumann[trial]
-        let qRe = Double(q.re), qIm = Double(q.im)
         for i in 0..<3 {
             let row = geom.p1Dof(test, i)
             let rowRe = i == 0 ? block.mRe0 : (i == 1 ? block.mRe1 : block.mRe2)
             let rowIm = i == 0 ? block.mIm0 : (i == 1 ? block.mIm1 : block.mIm2)
             let bRe = block.rhsRe[i], bIm = block.rhsIm[i]
-            rhsRe[row] = Float(Double(rhsRe[row])+weight*(bRe*qRe-bIm*qIm))
-            rhsIm[row] = Float(Double(rhsIm[row])+weight*(bRe*qIm+bIm*qRe))
+            for s in 0..<neumanns.count {
+                let q = neumanns[s][trial]
+                let qRe = Double(q.re), qIm = Double(q.im)
+                rhsRe[s][row] = Float(Double(rhsRe[s][row])+weight*(bRe*qRe-bIm*qIm))
+                rhsIm[s][row] = Float(Double(rhsIm[s][row])+weight*(bRe*qIm+bIm*qRe))
+            }
             for j in 0..<3 {
                 let index = row*n+geom.p1Dof(trial, j)
                 aRe[index] = Float(Double(aRe[index])+weight*rowRe[j])
@@ -1207,8 +1224,9 @@ func assembleBurtonMillerMetal(
     }
     let applySeconds = CFAbsoluteTimeGetCurrent()-applyStart
 
-    let arrays = AssemblyArrays(aRe: aRe, aIm: aIm, rhsRe: rhsRe, rhsIm: rhsIm)
-    return AssemblyRun(
+    let arrays = AssemblyArrays(aRe: aRe, aIm: aIm, rhsRe: rhsRe[0], rhsIm: rhsIm[0])
+    let extraRhs = (1..<neumanns.count).map { (re: rhsRe[$0], im: rhsIm[$0]) }
+    let run = AssemblyRun(
         arrays: arrays, implementation: "swift_native_metal_fused_burton_miller",
         mode: "burton_miller", seconds: CFAbsoluteTimeGetCurrent()-start,
         parity: nil, duffyStats: nil, nearStats: nil,
@@ -1232,6 +1250,8 @@ func assembleBurtonMillerMetal(
                 "cpu_near": nearSeconds,
                 "apply": applySeconds,
             ],
+            "bm_source_columns": neumanns.count,
         ]
     )
+    return (run, extraRhs)
 }

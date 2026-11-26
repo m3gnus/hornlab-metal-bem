@@ -4443,6 +4443,7 @@ kernel void assemble_bm_pair_atomic(
     constant Params &params [[buffer(13)]],
     device const uint *excluded [[buffer(14)]],
     device const int *maskSlots [[buffer(15)]],
+    constant int &sourceCount [[buffer(16)]],
     uint gid [[thread_position_in_grid]]
 ) {
     uint nTri = uint(params.nTriangles);
@@ -4521,15 +4522,22 @@ kernel void assemble_bm_pair_atomic(
         }
     }
     float rowWeight = symmetry_row_weight();
-    float2 q = float2(qRe[trialTri],qIm[trialTri]);
-    bool driven = q.x != 0.0f || q.y != 0.0f;
-    for (int i=0; i<3; ++i) {
-        int row = p1Local2Global[testTri*3+i];
-        if (driven) {
+    // The RHS coefficients above do not depend on the drive: every source
+    // column (packed source-major, nTriangles q and nDof RHS values each)
+    // reuses them against its own face Neumann data.
+    for (int s=0; s<sourceCount; ++s) {
+        float2 q = float2(qRe[s*params.nTriangles+trialTri],
+                          qIm[s*params.nTriangles+trialTri]);
+        if (q.x == 0.0f && q.y == 0.0f) continue;
+        for (int i=0; i<3; ++i) {
+            int row = s*params.nDof + p1Local2Global[testTri*3+i];
             float2 value = c_mul(rhs[i],q)*rowWeight;
             atomic_fetch_add_explicit(&rhsRe[row],value.x,memory_order_relaxed);
             atomic_fetch_add_explicit(&rhsIm[row],value.y,memory_order_relaxed);
         }
+    }
+    for (int i=0; i<3; ++i) {
+        int row = p1Local2Global[testTri*3+i];
         for (int j=0; j<3; ++j) {
             int col = p1Local2Global[trialTri*3+j];
             int idx = row*params.nDof+col;
@@ -6528,9 +6536,12 @@ final class ResidentMetalContext {
     /// command buffer runs while the caller computes those blocks on the CPU;
     /// `finishBurtonMillerFarField` waits for it and reads A and the RHS.
     func beginBurtonMillerFarField(
-        neumann: [Complex32], k: Float, excluded: MTLBuffer, maskSlots: MTLBuffer
+        neumanns: [[Complex32]], k: Float, excluded: MTLBuffer, maskSlots: MTLBuffer
     ) throws -> (commandBuffer: MTLCommandBuffer, slot: AssemblyOutputSlot,
-                 dispatch: [String: Any]) {
+                 rhsRe: MTLBuffer, rhsIm: MTLBuffer, dispatch: [String: Any]) {
+        if neumanns.isEmpty || neumanns.contains(where: { $0.count != geom.nTriangles }) {
+            try fail("Burton-Miller sources need one Neumann value per triangle")
+        }
         let slot = try outputSlot(0)
         guard let commandBuffer = commandQueue.makeCommandBuffer() else {
             try fail("failed to create Burton-Miller command buffer")
@@ -6542,14 +6553,16 @@ final class ResidentMetalContext {
         }
         blitEncoder.label = "Burton-Miller zero fill"
         let matrixBytes = n * n * MemoryLayout<Float>.stride
-        let rhsBytes = n * MemoryLayout<Float>.stride
         blitEncoder.fill(buffer: slot.aRe, range: 0..<matrixBytes, value: 0)
         blitEncoder.fill(buffer: slot.aIm, range: 0..<matrixBytes, value: 0)
-        blitEncoder.fill(buffer: slot.rhsRe, range: 0..<rhsBytes, value: 0)
-        blitEncoder.fill(buffer: slot.rhsIm, range: 0..<rhsBytes, value: 0)
         blitEncoder.endEncoding()
-        let qRe = try makeBuffer(device, neumann.map { $0.re }, label: "bm_q_re")
-        let qIm = try makeBuffer(device, neumann.map { $0.im }, label: "bm_q_im")
+        // The slot's RHS holds one column; the sources get their own
+        // zero-filled source-major buffers.
+        var sourceCount = Int32(neumanns.count)
+        let rhsRe = try makeOutputBuffer(device, count: neumanns.count * n, label: "bm_rhs_re")
+        let rhsIm = try makeOutputBuffer(device, count: neumanns.count * n, label: "bm_rhs_im")
+        let qRe = try makeBuffer(device, neumanns.flatMap { $0.map { $0.re } }, label: "bm_q_re")
+        let qIm = try makeBuffer(device, neumanns.flatMap { $0.map { $0.im } }, label: "bm_q_im")
         var params = MetalKernelParams(
             nDof: Int32(n), nTriangles: Int32(geom.nTriangles),
             maxInc: Int32(incidence.maxInc), symmetryPlane: geom.symmetryPlaneCode,
@@ -6561,8 +6574,8 @@ final class ResidentMetalContext {
         encoder.label = "BM fused far-field pair contribution"
         encoder.setBuffer(slot.aRe, offset: 0, index: 0)
         encoder.setBuffer(slot.aIm, offset: 0, index: 1)
-        encoder.setBuffer(slot.rhsRe, offset: 0, index: 2)
-        encoder.setBuffer(slot.rhsIm, offset: 0, index: 3)
+        encoder.setBuffer(rhsRe, offset: 0, index: 2)
+        encoder.setBuffer(rhsIm, offset: 0, index: 3)
         encoder.setBuffer(px, offset: 0, index: 4)
         encoder.setBuffer(py, offset: 0, index: 5)
         encoder.setBuffer(pz, offset: 0, index: 6)
@@ -6575,24 +6588,35 @@ final class ResidentMetalContext {
         encoder.setBytes(&params, length: MemoryLayout<MetalKernelParams>.stride, index: 13)
         encoder.setBuffer(excluded, offset: 0, index: 14)
         encoder.setBuffer(maskSlots, offset: 0, index: 15)
+        encoder.setBytes(&sourceCount, length: MemoryLayout<Int32>.stride, index: 16)
         let dispatch = try dispatch1D(
             encoder: encoder, pipeline: bmPairPipeline,
             count: geom.nTriangles*geom.nTriangles, kernel: "bm_pairs"
         )
         encoder.endEncoding()
         commandBuffer.commit()
-        return (commandBuffer, slot, dispatch)
+        return (commandBuffer, slot, rhsRe, rhsIm, dispatch)
     }
 
+    /// A and every source's RHS column after the far-field command buffer.
     func finishBurtonMillerFarField(
-        commandBuffer: MTLCommandBuffer, slot: AssemblyOutputSlot
-    ) throws -> (arrays: AssemblyArrays, gpuSeconds: Double) {
+        commandBuffer: MTLCommandBuffer, slot: AssemblyOutputSlot,
+        rhsRe: MTLBuffer, rhsIm: MTLBuffer, sourceCount: Int
+    ) throws -> (aRe: [Float], aIm: [Float], rhs: [(re: [Float], im: [Float])],
+                 gpuSeconds: Double) {
         commandBuffer.waitUntilCompleted()
         if let error = commandBuffer.error {
             try fail("resident Metal Burton-Miller assembly failed: \(error)")
         }
         let gpuSeconds = max(0, commandBuffer.gpuEndTime - commandBuffer.gpuStartTime)
-        return (readAssemblyArrays(slot: slot), gpuSeconds)
+        let n = geom.p1DofCount
+        let re = readFloatBuffer(rhsRe, count: sourceCount * n)
+        let im = readFloatBuffer(rhsIm, count: sourceCount * n)
+        let rhs = (0..<sourceCount).map { s in
+            (re: Array(re[s*n..<(s+1)*n]), im: Array(im[s*n..<(s+1)*n]))
+        }
+        return (readFloatBuffer(slot.aRe, count: n * n), readFloatBuffer(slot.aIm, count: n * n),
+                rhs, gpuSeconds)
     }
 
     func assembleRegularBlockStagedMetal(
@@ -9781,9 +9805,6 @@ func assembleSolveEvaluateStandardNeumannBatch(
     // cross-check the optimized kernels, not to be fast.
     let regularImplementation = try requestedRegularAssemblyImplementation()
     let hasBurtonMiller = cases.contains { ($0["formulation"] as? String) == "burton_miller" }
-    if hasBurtonMiller && extraSourceCount > 0 {
-        try fail("burton_miller extra_sources is unsupported")
-    }
     for (index, casePayload) in cases.enumerated() {
         let formulation = (casePayload["formulation"] as? String) ?? "standard"
         if formulation != "standard" && formulation != "burton_miller" {
@@ -10169,11 +10190,12 @@ func assembleSolveEvaluateStandardNeumannBatch(
         let extraRhs: [(re: [Float], im: [Float])]
         let solve: MultiDenseSolveRun
         if (casePayload["formulation"] as? String) == "burton_miller" {
-            assembly = try assembleBurtonMillerMetal(
-                geom: geom, neumann: neumann, k: k,
+            // Every source shares this case's BM operator and LU; only the
+            // RHS columns differ (B q_s).
+            (assembly, extraRhs) = try assembleBurtonMillerMetal(
+                geom: geom, neumanns: [neumann] + caseExtraNeumanns[caseIndex], k: k,
                 residentContext: context
             )
-            extraRhs = []
             apertureCoupling = nil
             solve = try solveDenseForCase(
                 assembly: assembly,

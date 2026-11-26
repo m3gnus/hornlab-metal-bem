@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Burton-Miller multi-source solves: `solve_multi_source` and `solve_compiled` (`native_formulation="burton_miller"`, `complex_k_shift=0`) assemble one Burton-Miller operator and LU per frequency for every source column, so coupled exterior transducers can solve at real k without fictitious frequencies or `complex_k` damping. `compiled_capabilities()` gains `formulations`; the `bm_multi_source` refusal is removed from `capabilities()`. `solve_compiled` revalidates every column with its native formulation before mesh I/O. The native helper's Burton-Miller kernel takes a source count (rebuild the helper).
 - Breaking change (minor before 1.0): remove unused public API with no known caller: `combine_bodies`, `BodyPlacement`, `CombinedMesh` and `rotation_matrix` (`assembly.py`); `metal.MetalBemBackend`, `MetalBemContext` and `DenseBieSystem` (`metal/backend.py`); and `losses.py` (`viscothermal_wall_beta`, `beta_from_surface_impedance`, `constant_beta_callback`, `viscothermal_port_callback`, `MU`, `PR`, `GAMMA`). The Burton-Miller test oracle `burton_miller_reference.py` moves to `tests/` and no longer ships in the package. Solver output is unchanged.
 - Add opt-in Burton-Miller ground-plane support; refuse Burton-Miller multi-source solves early; reuse field geometry between field evaluations.
 - Reject a false GMRES success and degenerate geometry, and reuse Jacobi factors.

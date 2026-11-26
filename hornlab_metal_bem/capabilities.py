@@ -116,13 +116,6 @@ def capabilities() -> dict[str, Any]:
     ]
     formulation_refusals = [
         r(
-            "bm_multi_source",
-            "Burton-Miller refuses multiple independent sources in one batch; "
-            "use sequential solve_frequencies calls with the same frame_override, "
-            "or choose standard or complex_k for batched sources.",
-            "formulation",
-        ),
-        r(
             "bm_robin",
             "Burton-Miller refuses Robin impedance data.",
             "impedance_sources",

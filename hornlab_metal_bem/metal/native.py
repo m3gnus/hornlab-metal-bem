@@ -1133,8 +1133,6 @@ class MetalNativeStandardSession:
                 raise ValueError("burton_miller requires prescribed-Neumann boundaries")
             if any(expect_complex_k_per_case) or chief_points is not None:
                 raise ValueError("burton_miller requires real k and no CHIEF points")
-            if expect_multi_source:
-                raise ValueError("burton_miller extra_neumann_dp0 is unsupported")
 
         points_3xn = _require_observation_points_3xn(observation_points)
         n_obs = int(points_3xn.shape[1])

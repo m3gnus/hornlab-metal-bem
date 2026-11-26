@@ -372,6 +372,29 @@ def test_worker_opt_in_complex_k_reaches_native_config_and_result_provenance(cal
             assert options["complex_k_shift"] == 0.005
 
 
+def test_worker_burton_miller_reaches_every_basis_column_at_real_k(calls):
+    worker = beat_worker.MetalEngineWorker(
+        availability={"available": True}, native_formulation="burton_miller", complex_k_shift=0.0,
+    )
+    events = list(worker.submit(transducer_request()))
+    assert events[-1]["type"] == "completed"
+    assert calls and all(c.formulation == "burton_miller" and c.complex_k_shift == 0.0 for c in calls)
+    diagnostics = next(e for e in events if e["type"] == "result")["result"]["diagnostics"]
+    assert diagnostics["formulation"] == "native_corrected_burton_miller"
+
+
+def test_capabilities_advertise_native_formulations():
+    assert adapter.compiled_capabilities()["formulations"] == ["standard", "complex_k", "burton_miller"]
+
+
+def test_burton_miller_refuses_ground_before_mesh_io(calls):
+    w = request()
+    w["solver_options"]["symmetry"] = "ground"
+    with pytest.raises(ValueError, match="burton_miller"):
+        api.solve_compiled(w, native_formulation="burton_miller", complex_k_shift=0.0)
+    assert not calls
+
+
 def test_worker_can_publish_native_progress_without_changing_protocol(calls, monkeypatch):
     w = request()
     w["excitation_port_ids"] = ["pa"]

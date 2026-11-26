@@ -90,6 +90,11 @@ _TRANSDUCER_OPTIONAL = {
     "semi_inductance",
     "lumped_sealed_rear_chamber",
 }
+# Native formulations the compiled route accepts. Burton-Miller is the native
+# Metal helper's (hornlab-bempp's compiled mirror does not offer it here).
+_NATIVE_FORMULATIONS = (
+    ("standard", "complex_k", "burton_miller") if _IS_METAL else ("standard", "complex_k")
+)
 _SEMI_INDUCTANCE = ("re_prime_ohm", "leb_h", "le_h", "ke_semi_h", "rss_ohm")
 _SEALED_CHAMBER = ("volume_m3", "projected_area_m2")
 
@@ -149,6 +154,9 @@ def compiled_capabilities() -> dict[str, Any]:
         "outputs": list(_OUTPUTS),
         "symmetry": list(_SYMMETRY_KWARGS),
         "phasor_conventions": [NEGATIVE_TIME, POSITIVE_TIME],
+        # Host-side native formulations (MetalEngineWorker native_formulation);
+        # every one shares one factorisation across all basis columns.
+        "formulations": list(_NATIVE_FORMULATIONS),
         "limitations": [
             "one exterior region of closed outward BEM surfaces",
             "rigid and moving boundaries only",
@@ -1062,13 +1070,20 @@ def solve_compiled(
     from . import load_mesh, solve_multi_source
 
     plan = _plan(request)
-    if native_formulation not in {"standard", "complex_k"}:
-        raise ValueError("native_formulation must be 'standard' or 'complex_k'")
+    if native_formulation not in _NATIVE_FORMULATIONS:
+        raise ValueError(
+            "native_formulation must be one of " + ", ".join(repr(f) for f in _NATIVE_FORMULATIONS)
+        )
     if (isinstance(complex_k_shift, bool) or not isinstance(complex_k_shift, (int, float))
             or not math.isfinite(complex_k_shift) or complex_k_shift < 0):
         raise ValueError("complex_k_shift must be finite and non-negative")
+    if native_formulation == "burton_miller" and complex_k_shift != 0:
+        raise ValueError("burton_miller runs at real k; complex_k_shift must be 0")
     for column in plan["column_kwargs"]:
         column.update(formulation=native_formulation, complex_k_shift=float(complex_k_shift))
+        # Revalidate with the formulation applied, so physics it cannot solve
+        # (a ground image under Burton-Miller, say) fails before mesh I/O.
+        SolveConfig(**column, observation=ObservationConfig(planes=["compiled"]))
     base = Path(base_dir).resolve()
     marker = request.get("cancel_path")
     cancel_path = (base / marker) if marker else None

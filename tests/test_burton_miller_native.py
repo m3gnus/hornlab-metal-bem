@@ -460,3 +460,95 @@ def test_single_assembly_refuses_burton_miller_with_coupled_baffle(tmp_path):
                 100., 1.7, np.ones(buffers.triangles_3xm_i32.shape[1], np.complex64),
                 formulation="burton_miller",
             )
+
+
+# --- Multi-source Burton–Miller: one operator and LU, one RHS per source.
+#
+# Frozen before running: every column of a batch matches the same source
+# solved alone to 2e-5 relative L2 (pressure and surface trace). The two runs
+# assemble the same float32 operator, but the GPU sums pairs with relaxed
+# atomics, so the order (and the last bits) differ from run to run; 2e-5 is
+# a few float32 ulps times the mild conditioning of BM on these spheres.
+
+def _tagged_sphere(mode):
+    """The unit sphere cut to the symmetry domain, tag 1 above z = 0, 2 below."""
+    original = _unit_sphere_mesh()
+    vertices = original.grid.vertices.T
+    triangles = original.grid.elements.T
+    centers = vertices[triangles].mean(axis=1)
+    keep = np.ones(len(triangles), bool)
+    if mode is not None:
+        keep &= centers[:, 0] > 0
+    if mode == "yz+xz":
+        keep &= centers[:, 1] > 0
+    tri = triangles[keep]
+    tags = np.where(centers[keep, 2] > 0, 1, 2).astype(np.int32)
+    used, inverse = np.unique(tri, return_inverse=True)
+    verts = vertices[used]
+    tri = inverse.reshape(-1, 3)
+    return LoadedMesh(
+        grid=make_pure_grid(verts, tri),
+        physical_tags=tags,
+        info=MeshInfo(
+            n_vertices=len(verts), n_triangles=len(tri),
+            physical_groups={1: "1", 2: "2"},
+            bounding_box_m=(verts.min(axis=0), verts.max(axis=0)),
+        ),
+    )
+
+
+def _relative(a, b):
+    a, b = np.asarray(a), np.asarray(b)
+    return float(np.linalg.norm(a - b) / np.linalg.norm(b))
+
+
+@pytest.mark.parametrize("mode", [None, "yz", "yz+xz"])
+def test_native_bm_multi_source_matches_each_source_alone(mode):
+    _require_native()
+    mesh = _tagged_sphere(mode)
+    observation = bem.ObservationConfig(
+        planes=["probe"], angle_count=2,
+        custom_points={"probe": np.array([[0.4, 0.3, 3.], [2.1, 0.5, -1.2]])},
+    )
+    sources = [{1: 1., 2: 0.}, {1: 0., 2: 1.}, {1: 1., 2: -0.5}]
+    config = bem.native_config(
+        formulation="burton_miller", velocity_sources=sources[0],
+        observation=observation, native_symmetry_plane=mode,
+        native_check_open_edges=False, air_density=1., speed_of_sound=1.,
+        return_surface_pressure=True,
+    )
+    frequencies = [1.5/(2*np.pi), 3.24/(2*np.pi)]
+    batch = bem.solve_multi_source(mesh, sources, config, frequencies)
+    assert len(batch) == len(sources)
+    for source, result in zip(sources, batch):
+        alone = bem.solve_frequencies(mesh, frequencies, replace(config, velocity_sources=source))
+        assert _relative(result.pressure_complex, alone.pressure_complex) < 2e-5
+        assert _relative(result.surface_pressure_complex, alone.surface_pressure_complex) < 2e-5
+        assert result.native_diagnostics[0]["assembly_mode"] == "burton_miller"
+    # Linearity across columns: column 3 = column 1 - column 2 / 2.
+    combined = batch[0].pressure_complex - 0.5*batch[1].pressure_complex
+    assert _relative(batch[2].pressure_complex, combined) < 2e-5
+
+
+def test_native_bm_multi_source_keeps_the_resonance_control():
+    """At the pulsating sphere's interior Dirichlet frequency every BM column
+    stays accurate; the pulsating column is judged against the exact field."""
+    _require_native()
+    mesh = _unit_sphere_mesh()
+    k = 3.24
+    common = dict(
+        observation=_sphere_observation(), frame_override=_sphere_frame(),
+        air_density=1., speed_of_sound=1.,
+    )
+    sources = [{1: 1., 2: 1.}, {1: 1., 2: 0.}]
+    batch = bem.solve_multi_source(
+        mesh, sources, bem.native_config(formulation="burton_miller", velocity_sources=sources[0], **common),
+        [k/(2*np.pi)],
+    )
+    exact = (1j*k*np.exp(2j*k)/(3*(1j*k-1))) * (-1/(1j*k))
+    assert abs(batch[0].pressure_complex[0, 0, 0]/exact-1) < 0.14
+    standard = bem.solve_multi_source(
+        mesh, sources, bem.native_config(formulation="standard", velocity_sources=sources[0], **common),
+        [k/(2*np.pi)],
+    )
+    assert abs(standard[0].pressure_complex[0, 0, 0]/exact-1) > 0.7

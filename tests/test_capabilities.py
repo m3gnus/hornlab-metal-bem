@@ -144,10 +144,6 @@ def aperture_guard(config):
     )
 
 
-def multi_source_guard(config):
-    package.solve_multi_source(None, [{1: 1.0}, {2: 1.0}], config, [100.0])
-
-
 def case(
     feature, identifier, related, kwargs, guard=image_guard, error=ValueError, match=""
 ):
@@ -155,14 +151,6 @@ def case(
 
 
 CASES = [
-    case(
-        "formulation",
-        "bm_multi_source",
-        ["formulation"],
-        dict(formulation="burton_miller"),
-        guard=multi_source_guard,
-        match="independent sources.*sequential",
-    ),
     case(
         "infinite_baffle",
         "ib_burton_miller",

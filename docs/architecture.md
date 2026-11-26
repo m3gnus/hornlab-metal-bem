@@ -77,8 +77,12 @@ refuses coupled infinite-baffle, Robin/impedance and CHIEF combinations.
 Ground images require the default-off `experimental_bm_ground=True` option;
 the image-method derivation is in `SolveConfig` and the pending numerical
 qualification is specified in [the ground plan](bm-ground-qualification.md).
-Multiple independent BM sources in one batch are refused at both Python
-entry points before setup; one source keeps the supported single-source route.
+Multiple independent BM sources (`solve_multi_source`, and the compiled
+route's motion-basis columns) share one operator and one factorisation per
+frequency: B's pair coefficients do not depend on the drive, so the GPU pass
+and the float64 singular and near blocks form every source's RHS column at
+once, and each column gets its own field and surface trace. A column matches
+the same source solved alone to float32 atomic-summation noise.
 The default remains `standard`; native BM is opt-in and evaluates the exterior
 field with real k.
 

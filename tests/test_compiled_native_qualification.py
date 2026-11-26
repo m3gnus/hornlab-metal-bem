@@ -313,15 +313,25 @@ def test_qualification_requests_plan_and_stage(name, tmp_path):
         assert plan["kwargs"]["native_symmetry_complete_images"] is True
 
 
+@pytest.fixture(params=["standard", "burton_miller"])
+def formulation(request):
+    """Every native qualification runs under the default and Burton-Miller."""
+    return request.param
+
+
+def solve(request, formulation, **kwargs):
+    return api.solve_compiled(request, native_formulation=formulation, complex_k_shift=0.0, **kwargs)
+
+
 def even(result, key):
     """The even drive of the full model: every port at once (sum of columns)."""
     return result.quantities[key].values.sum(axis=1)
 
 
 @pytest.mark.slow
-def test_oscillating_sphere_transducer_against_analytic_dipole():
+def test_oscillating_sphere_transducer_against_analytic_dipole(formulation):
     native()
-    result = api.solve_compiled(single_sphere())
+    result = solve(single_sphere(), formulation)
     q = result.quantities
     for f, freq in enumerate(FREQUENCIES):
         w = 2 * np.pi * freq
@@ -344,10 +354,10 @@ def test_oscillating_sphere_transducer_against_analytic_dipole():
 
 
 @pytest.mark.slow
-def test_positive_time_phasor_is_the_conjugate():
+def test_positive_time_phasor_is_the_conjugate(formulation):
     native()
-    neg = api.solve_compiled(single_sphere())
-    pos = api.solve_compiled(single_sphere("exp(+i omega t)"))
+    neg = solve(single_sphere(), formulation)
+    pos = solve(single_sphere("exp(+i omega t)"), formulation)
     for key in ("p", "z", "u", "i"):
         np.testing.assert_allclose(
             pos.quantities[key].values, neg.quantities[key].values.conj(), rtol=1e-5
@@ -371,35 +381,35 @@ def assert_reduced_matches_full(reduced, full, rtol=2e-3):
 
 
 @pytest.mark.slow
-def test_cut_half_driver_matches_full_sphere():
+def test_cut_half_driver_matches_full_sphere(formulation):
     native()
-    reduced = api.solve_compiled(half_sphere_x())
-    full = api.solve_compiled(single_sphere())
+    reduced = solve(half_sphere_x(), formulation)
+    full = solve(single_sphere(), formulation)
     assert_reduced_matches_full(reduced, full)
 
 
 @pytest.mark.slow
 @pytest.mark.parametrize("symmetry", ["x", "xy"])
-def test_whole_driver_mirror_copies_match_explicit_drivers(symmetry):
+def test_whole_driver_mirror_copies_match_explicit_drivers(symmetry, formulation):
     native()
     reduced_request, full_request = whole_driver_copies(symmetry)
-    reduced = api.solve_compiled(reduced_request)
-    full = api.solve_compiled(full_request)
+    reduced = solve(reduced_request, formulation)
+    full = solve(full_request, formulation)
     assert reduced.quantities["z"].metadata["row_weights"] == [4.0 if symmetry == "xy" else 2.0]
     assert_reduced_matches_full(reduced, full)
 
 
 @pytest.mark.slow
-def test_cut_driver_with_mirror_copy_matches_explicit_pair():
+def test_cut_driver_with_mirror_copy_matches_explicit_pair(formulation):
     native()
     reduced_request, full_request = cut_driver_with_copy()
-    assert_reduced_matches_full(api.solve_compiled(reduced_request), api.solve_compiled(full_request))
+    assert_reduced_matches_full(solve(reduced_request, formulation), solve(full_request, formulation))
 
 
 @pytest.mark.slow
-def test_coupled_pair_with_shorted_undriven_driver():
+def test_coupled_pair_with_shorted_undriven_driver(formulation):
     native()
-    result = api.solve_compiled(coupled_pair())
+    result = solve(coupled_pair(), formulation)
     z = result.quantities["z"]
     for f in range(len(FREQUENCIES)):
         m = z.values[f]
@@ -419,11 +429,50 @@ def test_coupled_pair_with_shorted_undriven_driver():
 
 
 @pytest.mark.slow
-def test_colliding_tags_across_meshes_match_merged_mesh():
+def test_colliding_tags_across_meshes_match_merged_mesh(formulation):
     native()
-    split = api.solve_compiled(two_meshes(True))
-    merged = api.solve_compiled(two_meshes(False))
+    split = solve(two_meshes(True), formulation)
+    merged = solve(two_meshes(False), formulation)
     for key in ("p", "z"):
         np.testing.assert_allclose(
             split.quantities[key].values, merged.quantities[key].values, rtol=1e-5
         )
+
+
+def fine_sphere():
+    """A finer driven sphere for the dipole's interior Dirichlet frequency."""
+    pts, faces = uv_sphere([0.0, 0.0, 0.0], n_theta=24, n_phi=48)
+    request = build([("m", pts, [(2, faces, "d")])], [("d", *driver())])
+    # ka = 4.4934 is the first zero of j1: the translating sphere's own
+    # interior Dirichlet eigenvalue, where the plain exterior equation is
+    # singular. Probe it and its immediate neighbours.
+    request["frequencies_hz"] = [DIPOLE_DIRICHLET_HZ * s for s in (0.99, 1.0, 1.01)]
+    return request
+
+
+DIPOLE_DIRICHLET_HZ = 4.493409457909064 * C / (2 * np.pi * RADIUS)
+
+
+@pytest.mark.slow
+def test_burton_miller_transducer_holds_at_the_dipole_dirichlet_frequency():
+    """BM stays on the analytic load and motion at the dipole's interior
+    Dirichlet frequency. (The faceted sphere's own eigenvalue sits off these
+    probes, so the standard equation is not required to fail here; the
+    monopole control in test_burton_miller_native.py shows that spike.)"""
+    native()
+    request = fine_sphere()
+    errors = {}
+    for name in ("burton_miller",):
+        q = solve(request, name).quantities
+        worst = 0.0
+        for f, freq in enumerate(request["frequencies_hz"]):
+            w = 2 * np.pi * freq
+            ka = w / C * RADIUS
+            z_ref = 4 * np.pi * RADIUS**2 / 3 * 1j * RHO * C * h1(1, ka) / dh1(1, ka)
+            zm = LEM["rms_n_s_per_m"] + 1j * (-w * LEM["mmd_kg"] + 1 / (w * LEM["cms_m_per_n"]))
+            ze = LEM["re_ohm"] - 1j * w * LEM["le_h"]
+            bl = LEM["bl_n_per_a"]
+            u_ref = 2.0 * bl / (bl**2 + ze * (zm + z_ref))
+            worst = max(worst, abs(q["z"].values[f, 0, 0] / z_ref - 1), abs(q["u"].values[f, 0, 0] / u_ref - 1))
+        errors[name] = worst
+    assert errors["burton_miller"] < 0.05, errors

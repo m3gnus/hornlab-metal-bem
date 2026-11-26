@@ -1469,17 +1469,6 @@ def _source_axes_for_tags(config: SolveConfig, tags) -> dict | None:
     return None
 
 
-def _validate_multi_source_formulation(config: SolveConfig, source_count: int) -> None:
-    """Refuse unsupported BM RHS batches before mesh or native setup."""
-    if config.formulation == BIEFormulation.BURTON_MILLER and source_count > 1:
-        raise ValueError(
-            "burton_miller does not support multiple independent sources in one "
-            "batch; run solve_frequencies sequentially for each source with "
-            "the same frame_override, or choose formulation='standard' or "
-            "'complex_k' for a shared-factorization batch"
-        )
-
-
 def run_sweep_native_metal_multi_source(
     mesh: LoadedMesh,
     frequencies: NDArray[np.float64],
@@ -1504,7 +1493,6 @@ def run_sweep_native_metal_multi_source(
     remains unsupported here because each source vector is fixed for the whole
     shared multi-RHS batch.
     """
-    _validate_multi_source_formulation(config, len(sources))
     should_route_native_metal(config)
     if config.return_surface_traces and config.aperture_tag is not None:
         raise ValueError(
