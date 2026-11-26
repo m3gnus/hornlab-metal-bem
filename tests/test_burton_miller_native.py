@@ -547,6 +547,10 @@ def test_native_bm_multi_source_keeps_the_resonance_control():
     )
     exact = (1j*k*np.exp(2j*k)/(3*(1j*k-1))) * (-1/(1j*k))
     assert abs(batch[0].pressure_complex[0, 0, 0]/exact-1) < 0.14
+    # The second column (the extra RHS path) equals that source solved alone.
+    alone = bem.solve_frequencies(mesh, [k/(2*np.pi)], bem.native_config(
+        formulation="burton_miller", velocity_sources=sources[1], **common))
+    assert _relative(batch[1].pressure_complex, alone.pressure_complex) < 2e-5
     standard = bem.solve_multi_source(
         mesh, sources, bem.native_config(formulation="standard", velocity_sources=sources[0], **common),
         [k/(2*np.pi)],

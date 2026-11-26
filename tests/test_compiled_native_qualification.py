@@ -461,18 +461,15 @@ def test_burton_miller_transducer_holds_at_the_dipole_dirichlet_frequency():
     monopole control in test_burton_miller_native.py shows that spike.)"""
     native()
     request = fine_sphere()
-    errors = {}
-    for name in ("burton_miller",):
-        q = solve(request, name).quantities
-        worst = 0.0
-        for f, freq in enumerate(request["frequencies_hz"]):
-            w = 2 * np.pi * freq
-            ka = w / C * RADIUS
-            z_ref = 4 * np.pi * RADIUS**2 / 3 * 1j * RHO * C * h1(1, ka) / dh1(1, ka)
-            zm = LEM["rms_n_s_per_m"] + 1j * (-w * LEM["mmd_kg"] + 1 / (w * LEM["cms_m_per_n"]))
-            ze = LEM["re_ohm"] - 1j * w * LEM["le_h"]
-            bl = LEM["bl_n_per_a"]
-            u_ref = 2.0 * bl / (bl**2 + ze * (zm + z_ref))
-            worst = max(worst, abs(q["z"].values[f, 0, 0] / z_ref - 1), abs(q["u"].values[f, 0, 0] / u_ref - 1))
-        errors[name] = worst
-    assert errors["burton_miller"] < 0.05, errors
+    q = solve(request, "burton_miller").quantities
+    worst = 0.0
+    for f, freq in enumerate(request["frequencies_hz"]):
+        w = 2 * np.pi * freq
+        ka = w / C * RADIUS
+        z_ref = 4 * np.pi * RADIUS**2 / 3 * 1j * RHO * C * h1(1, ka) / dh1(1, ka)
+        zm = LEM["rms_n_s_per_m"] + 1j * (-w * LEM["mmd_kg"] + 1 / (w * LEM["cms_m_per_n"]))
+        ze = LEM["re_ohm"] - 1j * w * LEM["le_h"]
+        bl = LEM["bl_n_per_a"]
+        u_ref = 2.0 * bl / (bl**2 + ze * (zm + z_ref))
+        worst = max(worst, abs(q["z"].values[f, 0, 0] / z_ref - 1), abs(q["u"].values[f, 0, 0] / u_ref - 1))
+    assert worst < 0.05, worst

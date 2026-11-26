@@ -387,11 +387,18 @@ def test_capabilities_advertise_native_formulations():
     assert adapter.compiled_capabilities()["formulations"] == ["standard", "complex_k", "burton_miller"]
 
 
-def test_burton_miller_refuses_ground_before_mesh_io(calls):
+@pytest.mark.parametrize("symmetry,shift,match", [("ground", 0.0, "burton_miller"),
+                                                  ("off", 0.005, "complex_k_shift must be 0")])
+def test_burton_miller_refusals_come_before_mesh_io(calls, monkeypatch, symmetry, shift, match):
     w = request()
-    w["solver_options"]["symmetry"] = "ground"
-    with pytest.raises(ValueError, match="burton_miller"):
-        api.solve_compiled(w, native_formulation="burton_miller", complex_k_shift=0.0)
+    w["solver_options"]["symmetry"] = symmetry
+
+    def no_mesh(*args, **kwargs):
+        pytest.fail("mesh I/O before the formulation was validated")
+
+    monkeypatch.setattr(adapter, "_surface", no_mesh)
+    with pytest.raises(ValueError, match=match):
+        api.solve_compiled(w, native_formulation="burton_miller", complex_k_shift=shift)
     assert not calls
 
 

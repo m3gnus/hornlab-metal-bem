@@ -487,6 +487,12 @@ def _column_configs(basis: list[dict], kwargs: dict) -> list[dict]:
     ]
 
 
+def _validate_columns(column_kwargs: list[dict]) -> None:
+    """Construct every column's config so impossible native options fail before mesh I/O."""
+    for ck in column_kwargs:
+        SolveConfig(**ck, observation=ObservationConfig(planes=["compiled"]))
+
+
 def _plan(request: dict) -> dict:
     # BEAT remains authoritative for syntax/versions/references. Import lazily:
     # the old packages and Boundary Lab never need BEAT for their existing API.
@@ -726,9 +732,7 @@ def _plan(request: dict) -> dict:
             slp_dlp_singular_quadrature=options.get("singular_order", 4),
         )
     column_kwargs = _column_configs(basis, kwargs)
-    # Construct now so impossible native options fail before reading a mesh.
-    for ck in column_kwargs:
-        SolveConfig(**ck, observation=ObservationConfig(planes=["compiled"]))
+    _validate_columns(column_kwargs)
     return {
         "meshes": [meshes[mid] for mid in region["mesh_ids"]],
         "mesh_tags": mesh_tags,
@@ -1081,9 +1085,9 @@ def solve_compiled(
         raise ValueError("burton_miller runs at real k; complex_k_shift must be 0")
     for column in plan["column_kwargs"]:
         column.update(formulation=native_formulation, complex_k_shift=float(complex_k_shift))
-        # Revalidate with the formulation applied, so physics it cannot solve
-        # (a ground image under Burton-Miller, say) fails before mesh I/O.
-        SolveConfig(**column, observation=ObservationConfig(planes=["compiled"]))
+    # Revalidate with the formulation applied, so physics it cannot solve
+    # (a ground image under Burton-Miller, say) fails before mesh I/O.
+    _validate_columns(plan["column_kwargs"])
     base = Path(base_dir).resolve()
     marker = request.get("cancel_path")
     cancel_path = (base / marker) if marker else None

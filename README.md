@@ -242,11 +242,8 @@ the default pipelined corrected/optimized assembly path; when
 list with one per-source log entry. The reference/parity debug modes stay
 single-source.
 
-Burton-Miller accepts a single source through this entry point. Two or more
-independent BM sources are refused before mesh loading or native discovery.
-Use sequential `solve_frequencies` calls, setting each `velocity_sources` dict
-and the same `frame_override`, to retain the independent response columns;
-`standard` and `complex_k` support shared-factorization batches.
+Burton-Miller batches share one operator and LU per frequency as well: the
+helper forms one right-hand side per source from the same pair blocks.
 
 ## Capability Handshake
 

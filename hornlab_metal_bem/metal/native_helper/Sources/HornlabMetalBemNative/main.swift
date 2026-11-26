@@ -4426,7 +4426,7 @@ inline bool bm_pair_excluded(
 // (test, source, image) triples are flagged in `excluded`; the helper adds
 // their float64 blocks on the CPU, so a large float32 regular value is never
 // cancelled by a later correction. A and the RHS must be zero-filled first.
-kernel void assemble_bm_pair_atomic(
+kernel void assemble_bm_pair_atomic_multisource(
     device atomic_float *aRe [[buffer(0)]],
     device atomic_float *aIm [[buffer(1)]],
     device atomic_float *rhsRe [[buffer(2)]],
@@ -4964,10 +4964,20 @@ func assemblyMetallibCandidateURLs() -> [URL] {
     return unique
 }
 
+/// A kernel whose name changes whenever a kernel's buffer layout does. A
+/// precompiled metallib is not rebuilt when the Metal toolchain is missing, so
+/// an old one can outlive the source; one without this kernel predates the
+/// current layouts and is skipped for the embedded source. (The multi-source
+/// Burton-Miller kernel reads a source count at buffer 16; the previous one
+/// would read only the first source's q and leave the other RHS columns
+/// without their far field.)
+let assemblyMetallibMarkerKernel = "assemble_bm_pair_atomic_multisource"
+
 func makeAssemblyLibrary(device: MTLDevice) throws -> AssemblyLibrary {
     for url in assemblyMetallibCandidateURLs()
         where FileManager.default.isReadableFile(atPath: url.path) {
-        if let library = try? device.makeLibrary(URL: url) {
+        if let library = try? device.makeLibrary(URL: url),
+           library.functionNames.contains(assemblyMetallibMarkerKernel) {
             return AssemblyLibrary(library: library, source: "metallib", path: url.path)
         }
     }
@@ -5717,7 +5727,7 @@ final class ResidentMetalPipelineCache: @unchecked Sendable {
         )
         let bmPairFunction = try residentKernelFunction(
             library: libraryLoad.library,
-            name: "assemble_bm_pair_atomic",
+            name: assemblyMetallibMarkerKernel,
             symmetryPlaneCode: symmetryPlaneCode
         )
         let rhsFunction = try residentKernelFunction(
@@ -9824,6 +9834,10 @@ func assembleSolveEvaluateStandardNeumannBatch(
     // dispatches and the RHS-only correction folds are wired there. The
     // reference/parity/CPU-Duffy debug paths recompute the RHS inside their
     // full-quadrature assembly and stay single-source by contract.
+    if hasBurtonMiller && extraSourceCount > 0
+        && cases.contains(where: { ($0["formulation"] as? String) != "burton_miller" }) {
+        try fail("extra_sources batches must use one formulation; split Burton-Miller and standard cases")
+    }
     if extraSourceCount > 0 && !pipelineAssembly && !hasBurtonMiller {
         try fail(
             "extra_sources requires the pipelined optimized/corrected assembly "
@@ -10219,8 +10233,9 @@ func assembleSolveEvaluateStandardNeumannBatch(
                 caseIndex: caseIndex
             )
         } else {
-            // Single-source by construction: the extra_sources guard above
-            // rejects multi-source cases outside the pipelined path.
+            // Single-source by construction: the extra_sources guards above
+            // reject multi-source cases outside the pipelined and
+            // Burton-Miller paths.
             let rawAssembly = try assembleRegular(
                 geom: geom,
                 neumann: neumann,
