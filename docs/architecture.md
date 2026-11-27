@@ -108,9 +108,10 @@ in the near-field set P are exact instead (below).
   under 2x and the quadrature rules stay, as do the Duffy rules of touching
   pairs outside tier 1, which are faster there. Complex bands and direct
   assemblies keep every quadrature rule, since `exp(ik0 r)` cannot be
-  integrated this way. Thin walls and folds have many units in P; a smooth
-  mesh has some (the qualification sphere S0, a UV sphere, has its pole
-  slivers). Against the golden pair
+  integrated this way. Thin walls and folds have many units in P. A smooth
+  mesh may have none (the test suite's subdivided octahedron sphere, `_tagged_sphere`) or some
+  (the qualification sphere S0, a UV sphere, through its pole slivers).
+  Against the golden pair
   vectors (`burton_miller_pair_moments`, `tests/test_near_field_golden_native.py`)
   every tier-1 pair is within 3.3e-8 (static moments) and 4.6e-8 (blocks);
   against direct assembly the exact-inner units differ by about the
@@ -120,14 +121,15 @@ in the near-field set P are exact instead (below).
 
   System results move by that removed quadrature error, towards the
   converged answer. On the coupled-driver qualification (27 Nov 2026) every
-  gate keeps its outcome against the quadrature-only pass. S0's radiation
-  resistance (Re Zii, about 1e-3 to 1e-4 of |Z| at low ka) moves up to
-  1.9e-4. Against a same-mesh reference with the adaptive tolerance tightened
-  from 1e-5 to 1e-9 it is then within 1.2e-5, where the quadrature-only pass
-  was 1.7e-4 off (Zii: 1.4e-7 against 1.1e-6). S0's Re Zii repeats only to
-  about 2e-5 between identical runs (float32 GPU summation), so a figure
-  below that is noise. M3 moves 9.4e-4 on Re Zii and under 4e-5 on
-  everything else, and its energy balance is unchanged.
+  gate keeps its outcome against the quadrature-only pass (run at
+  `0266689`). S0's radiation resistance (Re Zii, about 1e-3 to 1e-4 of |Z| at
+  low ka) moves 1.74e-4. Against a same-mesh reference with the adaptive
+  tolerance tightened from 1e-5 to 1e-9 it is then within 1.1e-5 to 1.2e-5,
+  where the quadrature-only pass was 1.7e-4 off (Zii: 1.4e-7 to 2.4e-7
+  against 1.1e-6). S0's Re Zii repeats only to about 2e-5 between identical
+  runs (float32 GPU summation), so a figure below that is noise. M3 moves
+  about 1.0e-3 on Re Zii (9.98e-4) and at most 4.0e-5 on everything else, and
+  its energy balance is unchanged (0.911–0.996).
 
 - **Term count.** A unit with `x = max|k−k0|·reach` (reach: its largest vertex
   distance) keeps the smallest `N > x` terms whose omitted tail,
