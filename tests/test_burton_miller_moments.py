@@ -6,8 +6,9 @@ frozen before the first run:
 
 - Same quadrature rule (the band's top-frequency orders): every unit block
   within 1e-8 of its largest entry. The series is truncated at 1e-9 per point
-  and rounding adds about exp(6) x 1e-16. In a real band, tier-1 and near
-  units take exact inner integrals instead (docs/near-field-moments.md),
+  and rounding adds about exp(6) x 1e-16. In a real band, tier-1 units and
+  separated units of the set P take exact inner integrals instead
+  (docs/near-field-moments.md),
   which have no same-rule direct counterpart; they are gated against the
   direct assembly below, and on their own against the golden pair vectors
   (test_near_field_golden_native.py).
@@ -75,8 +76,9 @@ def test_sphere_blocks_rebuilt_from_moments_match_direct(tmp_path, symmetry_plan
     assert len(report["bands"]) == 1
     band = report["bands"][0]
     assert band["uses_moments"] and not band["complex_moments"], band
-    # A sphere has no tier-1 pair; its near units take exact inner integrals.
-    assert band["tier1_units"] == 0 and band["exact_inner_units"] == report["near_items"] > 0, band
+    # A well-shaped sphere has no pair in the set P (no tier 1, and no
+    # separated pair within half a face diameter): no exact inner integrals.
+    assert band["tier1_units"] == 0 and band["exact_inner_units"] == 0, band
     assert band["frequencies"] == 4
     # One moment pass, at the first frequency of the band.
     assert sum("build_seconds" in case for case in report["cases"]) == 1
@@ -103,8 +105,8 @@ def test_thin_fold_graded_and_near_blocks_match_direct(tmp_path):
 
 def test_thin_fold_real_band_uses_exact_inner_integrals(tmp_path):
     """The sliver cap and the 20 mm gap (2 % of the face) are tier 1: a real
-    band integrates them, and every near unit, with exact inner integrals; a
-    complex band (above) with its quadrature rules."""
+    band integrates them with exact inner integrals, a complex band (above)
+    with its quadrature rules."""
     _require_native()
     report = _check(tmp_path, _thin_fold_buffers(), [0.5, 1.0, 1.5, 2.0])
     band, = report["bands"]

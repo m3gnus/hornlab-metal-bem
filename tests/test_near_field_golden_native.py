@@ -3,8 +3,8 @@
 ``burton_miller_pair_moments`` integrates each golden pair as a real band's
 moment pass would (docs/near-field-moments.md): tier-1 pairs with the exact
 inner integrals and the static outer tolerance and floor, other separated
-pairs with the exact inner integrals and the standard outer rule, other
-touching pairs with Metal-BEM's own Duffy rules. Gates are the spec's (section 5), against the recorded reference:
+pairs of the set P (s < 0.5) with the exact inner integrals and the standard
+outer rule, other touching pairs with Metal-BEM's own Duffy rules. Gates are the spec's (section 5), against the recorded reference:
 
 - static moments (term 0): ``|dMg|/|Mg|`` and
   ``|d(Md, Mk)| / max(|(Md, Mk)|, |Mg|/dmax)``, the larger of the two;
@@ -143,3 +143,18 @@ def test_band_pairs_on_metal_rules(measured):
     for record, _, static, block in band:
         missed = max(static, block) > BAND_GATE
         assert missed == (record["id"] in METAL_BAND_MISSES), (record["id"], static, block)
+
+
+def test_pairs_beyond_the_set_keep_their_quadrature(tmp_path):
+    """Parallel faces: tier 1 below s = 0.1, exact inner integrals below 0.5,
+    the adaptive inner rule from half a diameter apart."""
+    require_fresh_native_helper()
+    test = [[0.0, 0.0, 0.0], [0.04, 0.0, 0.0], [0.0, 0.04, 0.0]]
+    pairs = []
+    for gap in (0.005, 0.027, 0.029):  # s = gap / (0.04 sqrt(2))
+        trial = [[x, y, gap] for x, y, _ in test]
+        pairs.append({"test": test, "trial": trial, "test_normal": [0.0, 0.0, 1.0],
+                      "trial_normal": [0.0, 0.0, -1.0], "order_k": 10.0})
+    result = burton_miller_pair_moments(pairs, terms=4, work_dir=tmp_path)
+    paths = [(round(entry["separation"], 3), entry["path"]) for entry in result["pairs"]]
+    assert paths == [(0.088, "exact_static"), (0.477, "exact_inner"), (0.513, "adaptive")], paths

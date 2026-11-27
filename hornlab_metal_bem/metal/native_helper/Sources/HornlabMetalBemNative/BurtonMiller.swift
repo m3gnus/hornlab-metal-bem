@@ -407,7 +407,8 @@ private struct BMMomentSink {
     // Band centre: the moments carry exp(i k0 r). 0 means real moments.
     let k0: Double
     // The exact inner integrals (bmStaticSource) replace the inner
-    // quadrature: set only in a real band, for the units bmExactInner selects.
+    // quadrature: set only in a real band, for tier-1 units and near units
+    // below bmExactInnerSeparation.
     var statics: BMStaticSink? = nil
     var components: Int { bmMomentComponents(k0: k0) }
 }
@@ -723,10 +724,10 @@ private func bmPolarSource(
 // About k0 = 0 every moment is an integral of a power of r over the flat
 // source face, which the Wilton/Graglia recursions give in closed form at any
 // test point (docs/near-field-moments.md, section 4). In a real band they
-// replace the inner quadrature for every term of every tier-1 and every near
-// unit (bmExactInner). The adaptive outer rule over the test face is
-// unchanged, except that tier-1 units take a tighter tolerance and contact
-// floor (BMQuadratureSettings.statics, bmStaticFloor).
+// replace the inner quadrature for every term of every tier-1 unit and every
+// near unit below bmExactInnerSeparation. The adaptive outer rule over the
+// test face is unchanged, except that tier-1 units take a tighter tolerance
+// and contact floor (BMQuadratureSettings.statics, bmStaticFloor).
 
 // Tier 1 (docs/near-field-moments.md, section 3): faces sharing no vertex
 // closer than this fraction of the larger face diameter, and touching pairs
@@ -785,18 +786,16 @@ private struct BMStaticSink {
 
 @inline(__always) private func bmStaticScratchCount(terms: Int) -> Int { terms+2 }
 
-// Whether a real band's moment pass takes the exact inner integrals for a
-// unit: every tier-1 unit, and every near unit, whose outer rule is
-// otherwise unchanged. Measured single-threaded per pair (27 Nov 2026), the
-// exact inner integrals are faster than the polar and direct inner rules at
-// every separation (1.1x at s = 2 to 15x at s = 0.15-0.3) and agree with
-// them to their 1e-5 tolerance. Touching pairs outside tier 1 keep their
-// Duffy rules, which are 2-18x faster there than the graded outer rule.
-@inline(__always) private func bmExactInner(path: BMUnitPath, tier1: Bool) -> Bool {
-    if tier1 { return true }
-    if case .near = path { return true }
-    return false
-}
+// A real band's moment pass takes the exact inner integrals for every
+// tier-1 unit, and for the other near units of the spec's set P: faces
+// sharing no vertex closer than this fraction of the larger diameter. Their
+// outer rule is unchanged. Measured single-threaded per pair (27 Nov 2026),
+// the exact inner integrals are 4.5-15x faster than the polar inner rule for
+// 0.15 <= s < 0.5 and agree with it to its 1e-5 tolerance. Beyond P the gain
+// is under 2x, and the quadrature rules there are left as they were. Touching
+// pairs outside tier 1 keep their Duffy rules, which are 2-18x faster there
+// than the graded outer rule.
+private let bmExactInnerSeparation = 0.5
 
 // The moments of every term at test point x, exactly: with
 // d = (x - y).n_y, rho0 = x - d n_y and, per edge, P0 = (a - rho0).m,
@@ -1271,6 +1270,8 @@ fileprivate struct BMNearPair {
     let ratio: Double
     // Separation below bmStaticSeparation of the larger face diameter.
     let tier1: Bool
+    // Separation below bmExactInnerSeparation of the larger face diameter.
+    let exactInner: Bool
 }
 
 // How a unit is integrated: a singular pair by its Duffy order (0: the
@@ -1309,7 +1310,9 @@ final class BurtonMillerGeometryCache {
     // pass integrates these units with exact static inner integrals.
     let unitTier1: [Bool]
     let tier1Units: Int
-    // Units a real band integrates with exact inner integrals (bmExactInner).
+    // Units a real band integrates with exact inner integrals: tier 1, and
+    // near units below bmExactInnerSeparation.
+    let unitExactInner: [Bool]
     let exactInnerUnits: Int
     fileprivate let nearPairs: [BMNearPair]
     fileprivate let nearItems: [BMNearItem]
@@ -1330,6 +1333,7 @@ final class BurtonMillerGeometryCache {
 
     fileprivate init(masks: [Int], faces: [[BMFace]], singularPairs: [DuffyPair],
                      singularSlots: [Int], singularOrders: [Int], unitTier1: [Bool],
+                     unitExactInner: [Bool],
                      nearPairs: [BMNearPair],
                      nearItems: [BMNearItem], workOrder: [Int], unitReach: [Double],
                      excluded: MTLBuffer, maskSlots: MTLBuffer, buildSeconds: Double,
@@ -1339,9 +1343,8 @@ final class BurtonMillerGeometryCache {
         self.singularOrders = singularOrders
         self.unitTier1 = unitTier1
         self.tier1Units = unitTier1.reduce(0) { $0+($1 ? 1 : 0) }
-        // Every near item, and the tier-1 singular pairs.
-        self.exactInnerUnits = nearItems.count
-            + unitTier1[..<singularPairs.count].reduce(0) { $0+($1 ? 1 : 0) }
+        self.unitExactInner = unitExactInner
+        self.exactInnerUnits = unitExactInner.reduce(0) { $0+($1 ? 1 : 0) }
         self.nearPairs = nearPairs; self.nearItems = nearItems
         self.workOrder = workOrder; self.unitReach = unitReach
         self.excluded = excluded; self.maskSlots = maskSlots
@@ -1362,7 +1365,7 @@ final class BurtonMillerGeometryCache {
 
     // Whether a band about k0 integrates the unit with exact inner integrals.
     func exactInner(_ unit: Int, k0: Double) -> Bool {
-        k0 == 0 && bmExactInner(path: unitPath(unit), tier1: unitTier1[unit])
+        k0 == 0 && unitExactInner[unit]
     }
 
     fileprivate func unitPath(_ unit: Int) -> BMUnitPath {
@@ -1437,7 +1440,8 @@ func buildBurtonMillerGeometryCache(
 
     let failure = BMFailure()
     var nearPairs = [BMNearPair](
-        repeating: BMNearPair(test: 0, trial: 0, slot: 0, ratio: 0, tier1: false),
+        repeating: BMNearPair(test: 0, trial: 0, slot: 0, ratio: 0, tier1: false,
+                              exactInner: false),
         count: nearList.pairs.count
     )
     nearPairs.withUnsafeMutableBufferPointer { output in
@@ -1463,7 +1467,8 @@ func buildBurtonMillerGeometryCache(
                 output[index] = BMNearPair(
                     test: pair.test, trial: pair.trial, slot: slot,
                     ratio: separation/t.diameter,
-                    tier1: separation < bmStaticSeparation*scale
+                    tier1: separation < bmStaticSeparation*scale,
+                    exactInner: separation < bmExactInnerSeparation*scale
                 )
             }
         }
@@ -1502,6 +1507,8 @@ func buildBurtonMillerGeometryCache(
     }
     let workOrder = unitCost.indices.sorted { unitCost[$0] > unitCost[$1] }
     let unitTier1 = singularClasses.map { $0.tier1 }+nearItems.map { nearPairs[$0.pair].tier1 }
+    let unitExactInner = singularClasses.map { $0.tier1 }
+        + nearItems.map { nearPairs[$0.pair].exactInner }
 
     let wordCount = max(1, (masks.count*m*m+31)/32)
     var bits = [UInt32](repeating: 0, count: wordCount)
@@ -1517,7 +1524,8 @@ func buildBurtonMillerGeometryCache(
     return BurtonMillerGeometryCache(
         masks: masks, faces: faces, singularPairs: singularPairs,
         singularSlots: singularSlots, singularOrders: singularOrders,
-        unitTier1: unitTier1, nearPairs: nearPairs, nearItems: nearItems,
+        unitTier1: unitTier1, unitExactInner: unitExactInner,
+        nearPairs: nearPairs, nearItems: nearItems,
         workOrder: workOrder, unitReach: unitReach,
         excluded: excluded, maskSlots: maskSlots,
         buildSeconds: CFAbsoluteTimeGetCurrent()-start,
@@ -1743,13 +1751,14 @@ private func bmPlanMomentBands(
 
 // One unit's moments (terms x 21 doubles per component, see above) into
 // `target`, integrated with the orders of kOrder. With real moments (k0 = 0)
-// the units bmExactInner selects take exact inner integrals (bmStaticSource);
+// exactInner units take exact inner integrals (bmStaticSource), tier-1 ones
+// with the static outer tolerance and floor;
 // about any other centre exp(i k0 r) cannot be integrated that way and every
 // unit keeps its quadrature path. Returns the kernel evaluations (exact inner
 // evaluations count one each), outer leaves and depth-limited leaves.
 private func bmUnitMoments(
     _ target: UnsafeMutablePointer<Double>, path: BMUnitPath, test: BMFace, source: BMFace,
-    terms: Int, k0: Double, kOrder: Double, tier1: Bool
+    terms: Int, k0: Double, kOrder: Double, exactInner: Bool, tier1: Bool
 ) -> SIMD3<Int> {
     let slots = terms*bmMomentComponents(k0: k0)
     let inner = UnsafeMutablePointer<V4>.allocate(capacity: 2*slots)
@@ -1759,7 +1768,7 @@ private func bmUnitMoments(
     defer { inner.deallocate(); sums.deallocate(); scratch?.deallocate() }
     let pc = BMPairConstants(test, source, k: kOrder)
     var sink = BMMomentSink(inner: inner, block: sums, terms: terms, k0: k0)
-    if k0 == 0 && bmExactInner(path: path, tier1: tier1) {
+    if k0 == 0 && (exactInner || tier1) {
         let count = bmStaticScratchCount(terms: terms)
         let pointer = UnsafeMutablePointer<V4>.allocate(capacity: count)
         pointer.initialize(repeating: V4(), count: count)
@@ -1817,7 +1826,7 @@ fileprivate final class BMMomentStore {
                 output[unit] = bmUnitMoments(
                     data+offsets[unit], path: cache.unitPath(unit), test: test, source: source,
                     terms: band.terms[unit], k0: band.k0, kOrder: band.kOrder,
-                    tier1: cache.unitTier1[unit]
+                    exactInner: cache.unitExactInner[unit], tier1: cache.unitTier1[unit]
                 )
             }
         }
@@ -2174,7 +2183,7 @@ func assembleBurtonMillerMetal(
 /// largest entry: once with the same rules (orders of the band's top
 /// frequency, so only the series truncation and rounding differ) and once
 /// against the per-frequency direct assembly. Units with exact inner
-/// integrals (bmExactInner, in a real band) have no same-rule direct
+/// integrals (unitExactInner, in a real band) have no same-rule direct
 /// counterpart: they are left out of both figures and reported against the
 /// direct assembly on their own. Plus the band plan and timings.
 func checkBurtonMillerMoments(
@@ -2273,8 +2282,8 @@ func checkBurtonMillerMoments(
 /// integrated as the moment pass integrates it in a real band: classified by
 /// shared vertices, closeness and separation, a near pair cut into the same
 /// pieces; path "exact_static" (tier 1: exact inner integrals, static outer
-/// tolerance and floor), "exact_inner" (other separated pairs) or the Duffy
-/// or adaptive rule of other touching pairs. For the golden pair vectors of
+/// tolerance and floor), "exact_inner" (other separated pairs of the set P),
+/// or the quadrature path ("adaptive", "duffy") of any other pair. For the golden pair vectors of
 /// docs/near-field-moments.md, section 5. Needs no session.
 func burtonMillerPairMoments(payloadPath: String, resultPath: String) throws {
     let payload = try loadJSON(payloadPath)
@@ -2320,7 +2329,7 @@ func burtonMillerPairMoments(payloadPath: String, resultPath: String) throws {
         }
         let shared = bmSharedVertices(test, trial)
         var units: [BMUnitPath] = []
-        var tier1: Bool
+        var tier1: Bool, exactInner: Bool
         var entry: [String: Any] = [:]
         if shared.isEmpty {
             let scale = max(test.diameter, trial.diameter)
@@ -2329,12 +2338,14 @@ func burtonMillerPairMoments(payloadPath: String, resultPath: String) throws {
                 try fail("burton_miller_pair_moments: faces share no vertex but touch")
             }
             tier1 = separation < bmStaticSeparation*scale
+            exactInner = separation < bmExactInnerSeparation*scale
             units = bmNearPieces(ratio: separation/test.diameter).map { .near(b0: $0.0, b1: $0.1, b2: $0.2) }
             entry["separation"] = separation/scale
-            entry["path"] = tier1 ? "exact_static" : "exact_inner"
+            entry["path"] = tier1 ? "exact_static" : (exactInner ? "exact_inner" : "adaptive")
         } else {
             let singular = bmSingularClass(test, trial)
             tier1 = singular.tier1
+            exactInner = tier1
             units = [.singular(order: singular.order)]
             entry["closeness"] = bmCloseness(test, trial, shared: shared)
             entry["path"] = tier1 ? "exact_static" : (singular.order > 0 ? "duffy" : "adaptive")
@@ -2347,7 +2358,8 @@ func burtonMillerPairMoments(payloadPath: String, resultPath: String) throws {
         for path in units {
             unit.withUnsafeMutableBufferPointer { buffer in
                 counts &+= bmUnitMoments(buffer.baseAddress!, path: path, test: test, source: trial,
-                                         terms: terms, k0: 0, kOrder: orderK, tier1: tier1)
+                                         terms: terms, k0: 0, kOrder: orderK,
+                                         exactInner: exactInner, tier1: tier1)
             }
             for i in moments.indices { moments[i] += unit[i] }
         }

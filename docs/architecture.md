@@ -87,9 +87,33 @@ moments of the shared schema less the 4 that are row sums and the total of the
 `β_n = (n−1)α_n + ik0 α_(n−1)` on the `r^(n−3)` moments
 (`exp(ikr)(ikr−1) = exp(ik0 r) exp(iδr)(iδr + ik0 r − 1)`), including the
 `ik(n_x·n_y)G` and `−(i/k)G curl·curl` terms. The moment pass runs the
-unchanged adaptive and Duffy rules, with the quadrature orders of the band's
-top frequency, so every frequency of the band is integrated at least as finely
-as a direct assembly would.
+adaptive and Duffy rules with the quadrature orders of the band's top
+frequency, so every frequency of the band is integrated at least as finely
+as a direct assembly would; in a real band the inner integrals of most units
+are exact instead (below).
+
+- **Exact inner integrals.** About `k0 = 0` every moment is an integral of a
+  power of r over the flat source face, which the Wilton/Graglia recursions
+  give in closed form at any test point ([near-field spec](near-field-moments.md)
+  §4). A real band's moment pass uses them, for every term, in place of the
+  inner quadrature of every tier-1 unit (no shared vertex and a separation
+  below 0.1 of the larger face diameter, or touching with closeness below
+  0.15: the spec's tier 1) and of every other separated unit of the spec's
+  set P (separation below 0.5 of the larger diameter), under the same
+  adaptive outer rule. Tier-1 units take an outer tolerance of 1e-7 and a
+  contact floor of 1e-6 of the smaller face height (the spec's tier-1 gate is
+  1e-6 per block); the other units keep the standard outer rule. Measured per
+  pair, single-threaded, the exact inner integrals are 4.5-15x faster than
+  the polar inner rule for separations of 0.15 to 0.5; beyond P they gain
+  under 2x and the quadrature rules stay, as do the Duffy rules of touching
+  pairs outside tier 1, which are faster there. Complex bands and direct
+  assemblies keep every quadrature rule, since `exp(ik0 r)` cannot be
+  integrated this way. A well-shaped mesh has few or no units in P, so its
+  results are unchanged; thin walls and folds have many. Against the golden pair
+  vectors (`burton_miller_pair_moments`, `tests/test_near_field_golden_native.py`)
+  every tier-1 pair is within 3.3e-8 (static moments) and 4.6e-8 (blocks);
+  against direct assembly the exact-inner units differ by the quadrature's
+  own 1e-5 tolerance (`max_rel_exact_direct`).
 
 - **Term count.** A unit with `x = max|k−k0|·reach` (reach: its largest vertex
   distance) keeps the smallest `N > x` terms whose omitted tail,
@@ -142,10 +166,14 @@ as a direct assembly would.
   field (about 2.6 s per frequency), not the CPU pairs.
 - **Diagnostics.** Each case's `metal_dispatch.bm_moments` reports the band,
   whether moments were used (or `direct_reason`), mean and maximum terms, store
-  bytes and whether the moment pass ran at that frequency;
+  bytes, the units with exact inner integrals (`exact_inner_units`,
+  `tier1_units`) and whether the moment pass ran at that frequency;
   `bm_seconds.moment_build` and `moment_contract` (or `cpu_pairs` for a direct
   assembly) time it. `MetalNativeStandardSession.check_burton_miller_moments`
-  compares rebuilt and direct blocks unit by unit (`tests/test_burton_miller_moments.py`).
+  compares rebuilt and direct blocks unit by unit (`tests/test_burton_miller_moments.py`);
+  exact-inner units, which have no same-rule direct counterpart, are reported
+  separately (`max_rel_exact_direct`). `bm_cpu_kernel_evaluations` counts one
+  per exact inner evaluation.
 
 The CPU units run largest-first under dynamic scheduling, by an estimated
 cost (Duffy points per singular pair, a fixed large cost for graded pairs,

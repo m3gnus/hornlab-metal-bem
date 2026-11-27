@@ -5,16 +5,18 @@ that two engines implement separately: Metal-BEM's Burton-Miller moment cache
 (Swift, `BurtonMiller.swift`, see [architecture](architecture.md)) and BEAT's
 static near correction (Julia, on the m3gnus fork: `BeatEngineNearSelection.jl`,
 `BeatEngineNearStatic.jl`, `docs/near-correction-static.md`). The code is not
-shared. BEAT's tests compute every golden pair here and compare; Metal-BEM has
-no per-pair hook yet, so today only this repository's file checks run on its
-side. Either engine can serve as the other's oracle.
+shared. Both engines' tests compute every golden pair here and compare
+(Metal-BEM: `burton_miller_pair_moments` and
+`tests/test_near_field_golden_native.py`). Either engine can serve as the
+other's oracle.
 
-Status (27 Nov 2026): Metal-BEM implements the schema, term count and bands
-with its existing adaptive and Duffy rules. BEAT implements the schema, the
-two-tier pair set P, the exact static inner integrals, a real band about
-k0 = 0, and the golden vectors' tests; it does not yet apply the blocks in any
-assembly route. Metal-BEM taking the exact statics for its one-off moment pass
-is a follow-up, and §4 covers only its real band about k0 = 0 (see §4).
+Status (27 Nov 2026): Metal-BEM implements the schema, term count and bands,
+and in a real band (k0 = 0) the exact inner integrals of §4 for every tier-1
+unit (with an outer contact floor of 1e-6) and every other separated unit of
+P (s < 0.5); its complex bands, direct assemblies and other pairs keep its
+adaptive and Duffy rules. BEAT implements the schema, the two-tier pair set
+P, the exact static inner integrals, a real band about k0 = 0, and the golden
+vectors' tests; it does not yet apply the blocks in any assembly route.
 
 ## 1. Kernels and conventions
 
@@ -118,7 +120,11 @@ The band rules are the cheapest fixed rules that met 1e-4 per block against a
 converged float64 reference in a stratified sample of 5,179 pairs from five
 production meshes; below s = 0.1 and closeness = 0.15 no fixed rule did.
 Metal-BEM's own near set (centre distance below 1.5 face sizes, all touching
-pairs) is larger and keeps its adaptive rules.
+pairs) is larger. In a real band its tier 1 is the table's; its separated
+band pairs (0.1 <= s < 0.5) also take the exact inner integrals, under its
+standard adaptive outer rule (4.5-15x faster than its polar inner rule
+there), and the rest of its near set keeps its adaptive rules and its Duffy
+orders by closeness.
 
 **Known gaps.** Eleven golden band pairs miss the 1e-4 band gate with their
 tier's rule (flagged `exceeds_tier_gate`):
@@ -138,9 +144,14 @@ On production meshes the band rules met 1e-4 on every sampled pair in their
 ranges, and none of the 3,341 band touching pairs of the thin-walled horn
 above folds within 20 degrees; synthetic geometry is harsher. Metal-BEM's own
 Duffy orders by closeness (`BurtonMiller.swift`, comment at the singular-order
-table) were not run on these pairs. Detecting folds (for example by the fold
-angle where the faces' projections overlap) and a higher order or tier 1 for
-skewed contacts are open.
+table; order 10 from closeness 0.15 to 0.3) miss 1e-4 on the same eleven and
+on five more band contacts of closeness 0.15 to 0.2 (`coincident-apex-mid-8`
+1.8e-4, `edge-skew-120`, `-160` and `-200` 3.6e-4 to 5.2e-4,
+`image-vertex-10` 1.8e-4); `METAL_BAND_MISSES` in
+`tests/test_near_field_golden_native.py` lists them. Its separated band pairs
+(exact inner integrals) are within 1e-9. Detecting folds (for example by the
+fold angle where the faces' projections overlap) and a higher order or tier 1
+for skewed contacts are open.
 
 ## 4. Exact inner integrals over a flat triangle
 
@@ -149,7 +160,7 @@ k0 != 0 the factor `exp(ik0 r)` cannot be integrated this way; exact statics
 there would need the singular part of `exp(ik0 r) r^(n-3)` subtracted (which
 brings in `I_-2` and `V_-2`) and the smooth remainder integrated by
 quadrature. Nobody implements that yet, and the golden vectors hold no
-complex-band records.
+complex-band records; Metal-BEM's complex bands keep their quadrature rules.
 
 `n_o` is the unit normal of `(v2 - v1) x (v3 - v1)` in the listed vertex
 order, and `n_y` the trial face's kernel normal (equal to `+-n_o`). At a test
@@ -209,6 +220,15 @@ a vertex contact folded over a sliver, above the tier 1 gate: **any
 implementation of tier 1 needs a floor of 1e-6 or less**. At 1e-6 every tier
 1 golden pair is within 5e-8. Terms n >= 1 use the
 Kronrod 15 rule on the final panels.
+
+**Outer rule (Metal-BEM).** Its existing anisotropic adaptive outer rule
+(`bmOuter`: pieces graded towards the source edges and the line where the
+test plane cuts the source, Gauss orders from a Bernstein-ellipse estimate),
+with the exact inner integrals for every term at each outer point. Tier-1
+units take a tolerance of 1e-7 and a contact floor of 1e-6 times the smaller
+face height (`bmStaticFloor`; the 1e-4 `bmSingularFloor` stays for the
+quadrature paths); other near units keep the standard 1e-5 tolerance. Every
+tier 1 golden pair is within 3.3e-8 (static moments) and 4.6e-8 (blocks).
 
 ## 5. Golden pair vectors
 
