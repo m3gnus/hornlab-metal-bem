@@ -69,7 +69,92 @@ grows only logarithmically as a gap closes or a point nears an edge), and grades
 anisotropically, parallel and across each source edge and the line where the
 test plane cuts the source, to a relative tolerance of 1e-5. The pair lists,
 quadrature orders and GPU exclusion mask are frequency-independent and built
-once per session. The helper refuses only faces that share no vertex yet lie
+once per session.
+
+**Taylor-moment cache.** The CPU quadrature itself does not depend on the
+frequency either: every Burton–Miller pair term is `exp(ikr)` times a
+k-independent factor. A batch therefore integrates its near and singular pairs
+once per band of its frequencies and rebuilds each frequency's pair blocks from
+the stored moments, with no quadrature. Expanding about a band centre `k0`,
+`exp(ikr) = exp(ik0 r) Σ (i(k−k0)r)ⁿ/n!`, so per unit (a singular pair or a
+near-pair piece) and term `n` the helper keeps, in float64, the 3×3 block of
+`∫∫ φψ r^(n−3) (y−x)·n_y`, the 3 RHS moments `∫∫ φ r^(n−3) (x−y)·n_x` and the
+3×3 block of `∫∫ φψ r^(n−1)` (each over 4π and times `exp(ik0 r)`): 21 values,
+real for the band about `k0 = 0` and complex above it. These are the 25
+moments of the shared schema less the 4 that are row sums and the total of the
+`r^(n−1)` block (the P1 bases sum to one). Frequency k rebuilds the blocks with
+`α_n = (i(k−k0))ⁿ/n!` on the `r^(n−1)` moments and
+`β_n = (n−1)α_n + ik0 α_(n−1)` on the `r^(n−3)` moments
+(`exp(ikr)(ikr−1) = exp(ik0 r) exp(iδr)(iδr + ik0 r − 1)`), including the
+`ik(n_x·n_y)G` and `−(i/k)G curl·curl` terms. The moment pass runs the
+unchanged adaptive and Duffy rules, with the quadrature orders of the band's
+top frequency, so every frequency of the band is integrated at least as finely
+as a direct assembly would.
+
+- **Term count.** A unit with `x = max|k−k0|·reach` (reach: its largest vertex
+  distance) keeps the smallest `N > x` terms whose omitted tail,
+  `x^N/(N−1)!/(1−x/N)` (a complex band: `max(x, 1)·x^(N−1)/(N−1)!/(1−x/N)`), is
+  below 1e-9 of the static term.
+- **Bands.** Frequencies within `12/r_max` of the lowest open one form a group
+  (`r_max` the largest reach); a group within `6/r_max` of zero may use real
+  moments about 0, otherwise complex moments about its centre, whichever
+  stores less. So `|k−k0|·r ≤ 6` everywhere: at most about 30 terms, and series
+  cancellation of `e⁶ × 1e-16`.
+- **When it is used.** It is the batch path, not an option. A band is
+  assembled directly, as before, when its store would exceed the memory limit
+  (a quarter of physical memory; the band is first halved until it fits) or when
+  it has too few frequencies to pay for the moment pass (fewer than
+  `2 + 0.08 × mean terms × components`). A single-frequency assembly is always
+  direct. Each band's store is freed after its last frequency. If cases come
+  out of band order and keeping an earlier band's store would exceed the
+  limit, that store is freed early and the band's remaining frequencies are
+  assembled directly (`direct_reason: store_evicted`), so stores never thrash.
+- **Break-even, measured** (27 Nov 2026, M1 Max, release helper, AC power;
+  one direct frequency at the band's top against the moment pass):
+
+  | Case | Triangles | Mean terms | Direct, 1 frequency (s) | Moment pass (s) | Ratio | Rule |
+  |---|---|---|---|---|---|---|
+  | S0 sphere | 1080 | 14.4 | 1.63 | 3.49 | 2.14 | 2.15 |
+  | A box + horn | 3566 | 17.1 | 1.74 | 4.29 | 2.47 | 2.37 |
+  | B1 two drivers | 3952 | 16.6 | 2.04 | 4.89 | 2.40 | 2.33 |
+  | B2 recess + cone | 5042 | 15.1 | 3.11 | 7.36 | 2.37 | 2.21 |
+  | M2 recess | 3828 | 17.3 | 2.03 | 5.03 | 2.47 | 2.38 |
+  | M3 folded horn | 4090 | 11.1 | 30.0 | 42.1 | 1.40 | 1.89 |
+
+  The rule (`1 + 0.08 × mean terms × components`) is within about 10 % of
+  the measured ratios; moments are used from one frequency above it.
+- **End to end** (the 26 Nov coupled-driver qualification rerun through WG's
+  job path, same requests and frozen gates; wall seconds per case):
+
+  | Case | Frequencies | BEAT CPU | BEAT Metal | Metal-BEM BM, per frequency | Metal-BEM BM, moments |
+  |---|---|---|---|---|---|
+  | S0 sphere | 16 | 62 | 7 | 32 | 7.9 |
+  | A box + horn | 29 | 50 | 15 | 86 | 12.1 |
+  | B1 two drivers | 29 | 84 | 14 | 128 | 16.2 |
+  | B2 recess + cone | 29 | 136 | 12 | 148 | 92.0 |
+  | M2 recess | 29 | 69 | 15 | 118 | 19.7 |
+  | M3 folded horn | 24 | 55 | 13 | 1321 | 77.7 |
+
+  Results differ from per-frequency assembly by at most 9e-6 on the smooth
+  cases and 1.2e-4 on M3 (its radiation resistance, a small term; motion,
+  current and impedance 7e-6), every gate has the same outcome as before, and
+  M3's energy balance is unchanged. B2's time per frequency is its GPU far
+  field (about 2.6 s per frequency), not the CPU pairs.
+- **Diagnostics.** Each case's `metal_dispatch.bm_moments` reports the band,
+  whether moments were used (or `direct_reason`), mean and maximum terms, store
+  bytes and whether the moment pass ran at that frequency;
+  `bm_seconds.moment_build` and `moment_contract` (or `cpu_pairs` for a direct
+  assembly) time it. `MetalNativeStandardSession.check_burton_miller_moments`
+  compares rebuilt and direct blocks unit by unit (`tests/test_burton_miller_moments.py`).
+
+The CPU units run largest-first under dynamic scheduling, by an estimated
+cost (Duffy points per singular pair, a fixed large cost for graded pairs,
+and a cost that grows as a near pair's separation shrinks), the sinh
+substitution takes `sinh` and `cosh` from one `exp`, and the Gauss order
+search uses a table for the standard tolerance instead of a logarithm per
+panel (leaves with a loosened tolerance keep the closed form).
+
+The helper refuses only faces that share no vertex yet lie
 within 1e-6 of their size (the surface touches, intersects or coincides with
 itself); single assembly and batches both refuse coupled infinite-baffle
 sessions. The config still

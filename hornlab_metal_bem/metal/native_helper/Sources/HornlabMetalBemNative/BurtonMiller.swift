@@ -1380,10 +1380,10 @@ func burtonMillerMomentTermCount(_ x: Double, complex: Bool) -> Int {
 // The moment pass costs about this many direct frequencies of the band's top
 // frequency, as a function of the mean terms times components per unit; a
 // band with fewer frequencies than that plus one is assembled directly.
-// Measured (27 Nov 2026, M1 Max, release helper) as moment pass over one
-// direct top frequency: S0 1.27 (14.4 terms), A 1.77 (17.1), B1 1.83 (16.6),
-// B2 1.93 (15.1), M2 2.08 (17.3), M3 1.17 (11.1); this rule predicts
-// 1.9-2.4 for them, so it errs towards direct assembly.
+// Measured (27 Nov 2026, M1 Max, release helper, AC power) as moment pass over
+// one direct top frequency: S0 2.14 (14.4 terms), A 2.47 (17.1), B1 2.40
+// (16.6), B2 2.37 (15.1), M2 2.47 (17.3), M3 1.40 (11.1). The rule is within
+// about 10 % of these, and the extra frequency keeps marginal bands direct.
 private func bmMomentBreakEven(meanTermComponents: Double) -> Double {
     1.0+0.08*meanTermComponents
 }

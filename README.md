@@ -245,6 +245,13 @@ single-source.
 Burton-Miller batches share one operator and LU per frequency as well: the
 helper forms one right-hand side per source from the same pair blocks.
 
+A Burton-Miller sweep integrates its float64 near and singular pair quadrature
+once per band of frequencies, as Taylor moments in k, and rebuilds every
+frequency's pair blocks from them; results match per-frequency assembly to
+quadrature noise. Bands too small to pay for that pass, or too large for a
+quarter of physical memory, are assembled per frequency as before. See
+[the architecture notes](docs/architecture.md#burtonmiller-reference).
+
 ## Capability Handshake
 
 The shared report contract is specified in
