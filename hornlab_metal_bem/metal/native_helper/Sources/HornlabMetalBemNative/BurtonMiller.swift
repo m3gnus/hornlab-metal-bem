@@ -2130,7 +2130,11 @@ func assembleBurtonMillerMetal(
             moments = sweep.plan(cache)[band].report(cache)
             moments["used"] = false
             moments["band"] = band
-            if sweep.wasEvicted(band) { moments["direct_reason"] = "store_evicted" }
+            if sweep.wasEvicted(band) {
+                moments["direct_reason"] = "store_evicted"
+                moments["exact_inner_units"] = 0
+                moments["tier1_units"] = 0
+            }
             sweep.finished(band)
         }
         blocks = bmDirectBlocks(cache, k: kd, orderK: kd)
