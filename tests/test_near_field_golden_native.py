@@ -2,8 +2,9 @@
 
 ``burton_miller_pair_moments`` integrates each golden pair as a real band's
 moment pass would (docs/near-field-moments.md): tier-1 pairs with the exact
-static inner integrals, the others with Metal-BEM's own Duffy and adaptive
-rules. Gates are the spec's (section 5), against the recorded reference:
+inner integrals and the static outer tolerance and floor, other separated
+pairs with the exact inner integrals and the standard outer rule, other
+touching pairs with Metal-BEM's own Duffy rules. Gates are the spec's (section 5), against the recorded reference:
 
 - static moments (term 0): ``|dMg|/|Mg|`` and
   ``|d(Md, Mk)| / max(|(Md, Mk)|, |Mg|/dmax)``, the larger of the two;
@@ -13,7 +14,7 @@ rules. Gates are the spec's (section 5), against the recorded reference:
 - tier 1: 1e-6 on both; band: 1e-4 on both.
 
 Metal-BEM's band rules are not the spec's (it keeps its own Duffy orders by
-closeness and its adaptive path). ``METAL_BAND_MISSES`` names the band
+closeness for touching pairs). ``METAL_BAND_MISSES`` names the band
 records those rules miss by more than the band gate; they must keep missing
 it, so the list stays exact when the rules change.
 """
@@ -120,7 +121,12 @@ def measured(tmp_path_factory):
 def test_tiers_match_the_spec_classification(measured):
     for record, entry, _, _ in measured:
         assert entry["tier1"] == (record["tier"] == 1), record["id"]
-        assert (entry["path"] == "exact_static") == entry["tier1"], record["id"]
+        if entry["tier1"]:
+            assert entry["path"] == "exact_static", record["id"]
+        elif record["kind"] == "regular":
+            assert entry["path"] == "exact_inner", record["id"]
+        else:
+            assert entry["path"] == "duffy", record["id"]
 
 
 def test_tier1_exact_statics_meet_the_gate(measured):

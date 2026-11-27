@@ -6,14 +6,14 @@ frozen before the first run:
 
 - Same quadrature rule (the band's top-frequency orders): every unit block
   within 1e-8 of its largest entry. The series is truncated at 1e-9 per point
-  and rounding adds about exp(6) x 1e-16. Tier-1 units of a real band take
-  exact static inner integrals instead (docs/near-field-moments.md), which
-  have no same-rule direct counterpart; they are gated against the direct
-  assembly below, and on their own against the golden pair vectors
+  and rounding adds about exp(6) x 1e-16. In a real band, tier-1 and near
+  units take exact inner integrals instead (docs/near-field-moments.md),
+  which have no same-rule direct counterpart; they are gated against the
+  direct assembly below, and on their own against the golden pair vectors
   (test_near_field_golden_native.py).
 - Against the per-frequency direct assembly, whose orders follow each k:
   within 1e-3 per unit block (quadrature-level; the adaptive tolerance is
-  1e-5 and small leaves loosen it), quadrature and exact-static units alike.
+  1e-5 and small leaves loosen it), quadrature and exact-inner units alike.
 - End results of a sweep on moments against frequencies solved one at a time
   (always direct): field and surface pressure within 1e-4 relative L2.
 """
@@ -63,7 +63,7 @@ def _assert_rebuilt_blocks_match(report):
     for case in used:
         assert case["max_rel_same_rule"] < SAME_RULE, case
         assert case["max_rel_direct"] < DIRECT, case
-        assert case["max_rel_static_direct"] < DIRECT, case
+        assert case["max_rel_exact_direct"] < DIRECT, case
     return used
 
 
@@ -75,6 +75,8 @@ def test_sphere_blocks_rebuilt_from_moments_match_direct(tmp_path, symmetry_plan
     assert len(report["bands"]) == 1
     band = report["bands"][0]
     assert band["uses_moments"] and not band["complex_moments"], band
+    # A sphere has no tier-1 pair; its near units take exact inner integrals.
+    assert band["tier1_units"] == 0 and band["exact_inner_units"] == report["near_items"] > 0, band
     assert band["frequencies"] == 4
     # One moment pass, at the first frequency of the band.
     assert sum("build_seconds" in case for case in report["cases"]) == 1
@@ -99,19 +101,18 @@ def test_thin_fold_graded_and_near_blocks_match_direct(tmp_path):
     _assert_rebuilt_blocks_match(report)
 
 
-def test_thin_fold_real_band_uses_exact_statics(tmp_path):
+def test_thin_fold_real_band_uses_exact_inner_integrals(tmp_path):
     """The sliver cap and the 20 mm gap (2 % of the face) are tier 1: a real
-    band integrates them with exact static inner integrals, a complex band
-    (above) with its quadrature rules."""
+    band integrates them, and every near unit, with exact inner integrals; a
+    complex band (above) with its quadrature rules."""
     _require_native()
     report = _check(tmp_path, _thin_fold_buffers(), [0.5, 1.0, 1.5, 2.0])
     band, = report["bands"]
     assert not band["complex_moments"], band
-    assert band["exact_static_units"] == report["tier1_units"] > 0, report
-    # Every unit of the thin fold is tier 1 except the far pair of the
-    # sliver cap and the lower face.
+    assert band["tier1_units"] == report["tier1_units"] > 0, report
+    assert band["exact_inner_units"] >= band["tier1_units"], band
     used = _assert_rebuilt_blocks_match(report)
-    assert all(case["exact_static_units"] == report["tier1_units"] for case in used), used
+    assert all(case["exact_inner_units"] == band["exact_inner_units"] for case in used), used
 
 
 @pytest.mark.parametrize("symmetry_plane", [None, "yz"])
@@ -129,6 +130,7 @@ def test_wide_sweep_splits_into_real_and_complex_bands(tmp_path, symmetry_plane)
     assert 16.5*reach > 6.0
     assert high["complex_moments"] and high["k0"] == pytest.approx(15.75)
     assert all(band["uses_moments"] for band in bands), bands
+    assert high["exact_inner_units"] == 0, high
     assert sum("build_seconds" in case for case in report["cases"]) == 2
     _assert_rebuilt_blocks_match(report)
 
