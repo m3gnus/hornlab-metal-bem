@@ -555,6 +555,8 @@ def _validate_manifest_contract(manifest: dict[str, Any]) -> None:
         _validate_batch_field_manifest(manifest)
     elif op == "check_burton_miller_moments":
         _validate_moment_check_manifest(manifest)
+    elif op == "burton_miller_pair_moments":
+        _validate_pair_moments_manifest(manifest)
     else:
         raise ValueError(f"Unsupported Metal session op: {op!r}")
 
@@ -571,6 +573,27 @@ def _validate_moment_check_manifest(manifest: dict[str, Any]) -> None:
     limit = manifest.get("memory_limit_bytes")
     if limit is not None and (isinstance(limit, bool) or not isinstance(limit, Integral) or limit < 0):
         raise ValueError("memory_limit_bytes must be a non-negative integer")
+
+
+def _validate_pair_moments_manifest(manifest: dict[str, Any]) -> None:
+    terms = manifest.get("terms")
+    if isinstance(terms, bool) or not isinstance(terms, Integral) or not 1 <= terms <= 60:
+        raise ValueError("burton_miller_pair_moments terms must be an integer in 1..60")
+    pairs = manifest.get("pairs")
+    if not isinstance(pairs, list) or not pairs:
+        raise ValueError("burton_miller_pair_moments requires non-empty pairs")
+    for pair in pairs:
+        if not isinstance(pair, dict):
+            raise ValueError("burton_miller_pair_moments pairs must be objects")
+        for name in ("test", "trial"):
+            if np.asarray(pair.get(name), dtype=float).shape != (3, 3):
+                raise ValueError(f"burton_miller_pair_moments {name} must be 3 x 3 vertices")
+            if np.asarray(pair.get(f"{name}_normal"), dtype=float).shape != (3,):
+                raise ValueError(f"burton_miller_pair_moments {name}_normal must hold 3 numbers")
+        order_k = pair.get("order_k")
+        if isinstance(order_k, bool) or not isinstance(order_k, (int, float)) or not math.isfinite(order_k) \
+                or order_k < 0:
+            raise ValueError("burton_miller_pair_moments order_k must be finite and non-negative")
 
 
 def _validate_descriptor(

@@ -1,0 +1,139 @@
+"""The native helper's real moments against the golden near-field pair vectors.
+
+``burton_miller_pair_moments`` integrates each golden pair as a real band's
+moment pass would (docs/near-field-moments.md): tier-1 pairs with the exact
+static inner integrals, the others with Metal-BEM's own Duffy and adaptive
+rules. Gates are the spec's (section 5), against the recorded reference:
+
+- static moments (term 0): ``|dMg|/|Mg|`` and
+  ``|d(Md, Mk)| / max(|(Md, Mk)|, |Mg|/dmax)``, the larger of the two;
+- blocks: ``A = -D + (i/k) H`` and ``C = S + (i/k) K'`` contracted from the
+  eight recorded terms on both sides at ``k dmax = 0.05, 0.3, 1``, relative
+  Frobenius error, the larger of A and C;
+- tier 1: 1e-6 on both; band: 1e-4 on both.
+
+Metal-BEM's band rules are not the spec's (it keeps its own Duffy orders by
+closeness and its adaptive path). ``METAL_BAND_MISSES`` names the band
+records those rules miss by more than the band gate; they must keep missing
+it, so the list stays exact when the rules change.
+"""
+from __future__ import annotations
+
+import json
+from math import factorial
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+from hornlab_metal_bem.metal.native import burton_miller_pair_moments
+from native_helper_guard import require_fresh_native_helper
+
+GOLDEN = Path(__file__).parent / "fixtures" / "near_field_golden_pairs.json"
+TIER1_GATE = 1e-6
+BAND_GATE = 1e-4
+K_DMAX = (0.05, 0.3, 1.0)
+
+# Band pairs on Metal-BEM's own Duffy rules (orders 10 for closeness 0.15 to
+# 0.3) that miss 1e-4: the spec's known gaps (folds, skewed contacts) and
+# five more contacts of closeness 0.15 to 0.2 (measured 27 Nov 2026).
+METAL_BAND_MISSES = {
+    "coincident-apex-mid-8", "edge-skew-45", "edge-skew-90", "edge-skew-120",
+    "edge-skew-160", "edge-skew-200", "edge-skew-270", "edge-skew-330",
+    "vertex-5", "vertex-13", "vertex-22", "vertex-49", "vertex-61", "vertex-65",
+    "vertex-74", "image-vertex-10",
+}
+
+
+def _diameter(record):
+    return max(
+        np.linalg.norm(np.subtract(tri[i], tri[(i + 1) % 3]))
+        for tri in (record["test"], record["trial"]) for i in range(3)
+    )
+
+
+def _curls(tri, normal, orientation):
+    """curl phi_i = orientation n x (n x e_opp / jac), Metal-BEM's form."""
+    tri = np.asarray(tri, float)
+    n = np.asarray(normal, float)
+    jac = np.linalg.norm(np.cross(tri[1] - tri[0], tri[2] - tri[0]))
+    opposite = (tri[2] - tri[1], tri[0] - tri[2], tri[1] - tri[0])
+    return np.array([orientation * np.cross(n, np.cross(n, e) / jac) for e in opposite])
+
+
+def _blocks(moments, record, k):
+    """A (3 x 3) and C (3) from real moments about k0 = 0 (terms x 21)."""
+    terms = len(moments)
+    alpha = np.array([(1j * k) ** n / factorial(n) for n in range(terms)])
+    beta = np.array([(n - 1) * alpha[n] for n in range(terms)])
+    md = moments[:, 0:9].reshape(terms, 3, 3)
+    mk = moments[:, 9:12]
+    mg = np.tensordot(alpha, moments[:, 12:21].reshape(terms, 3, 3), 1)
+    image_odd = record["image"] and np.prod(record["transform_signs"]) < 0
+    curl = _curls(record["test"], record["test_normal"], 1.0) @ _curls(
+        record["trial"], record["trial_normal"], -1.0 if image_odd else 1.0).T
+    normals = float(np.dot(record["test_normal"], record["trial_normal"]))
+    h = curl * mg.sum() - k * k * normals * mg
+    a = -np.tensordot(beta, md, 1) + (1j / k) * h
+    c = mg.sum(axis=1) + (1j / k) * (beta @ mk)
+    return a, c
+
+
+def _errors(mine, record, terms):
+    reference = np.asarray(record["moments"], float).reshape(terms, 25)[:, :21]
+    mine = mine.copy()
+    # About k0 = 0 the r^(n-3) moments of n = 1 carry a zero coefficient: the
+    # reference records zero, the quadrature paths accumulate them anyway.
+    mine[1, :12] = 0.0
+    dmax = _diameter(record)
+    g = np.linalg.norm(mine[0, 12:21] - reference[0, 12:21]) / np.linalg.norm(reference[0, 12:21])
+    d = np.linalg.norm(mine[0, :12] - reference[0, :12]) / max(
+        np.linalg.norm(reference[0, :12]), np.linalg.norm(reference[0, 12:21]) / dmax)
+    block = 0.0
+    for kd in K_DMAX:
+        a1, c1 = _blocks(mine, record, kd / dmax)
+        a0, c0 = _blocks(reference, record, kd / dmax)
+        block = max(block, np.linalg.norm(a1 - a0) / np.linalg.norm(a0),
+                    np.linalg.norm(c1 - c0) / np.linalg.norm(c0))
+    return max(g, d), block
+
+
+@pytest.fixture(scope="module")
+def measured(tmp_path_factory):
+    require_fresh_native_helper()
+    golden = json.loads(GOLDEN.read_text())
+    pairs = [
+        {"test": r["test"], "trial": r["trial"], "test_normal": r["test_normal"],
+         "trial_normal": r["trial_normal"], "order_k": 1.0 / _diameter(r)}
+        for r in golden["pairs"]
+    ]
+    terms = golden["terms"]
+    result = burton_miller_pair_moments(pairs, terms=terms, work_dir=tmp_path_factory.mktemp("golden"))
+    assert result["terms"] == terms and len(result["pairs"]) == len(golden["pairs"])
+    rows = []
+    for record, entry in zip(golden["pairs"], result["pairs"]):
+        mine = np.asarray(entry["moments"], float).reshape(terms, 21)
+        rows.append((record, entry, *_errors(mine, record, terms)))
+    return rows
+
+
+def test_tiers_match_the_spec_classification(measured):
+    for record, entry, _, _ in measured:
+        assert entry["tier1"] == (record["tier"] == 1), record["id"]
+        assert (entry["path"] == "exact_static") == entry["tier1"], record["id"]
+
+
+def test_tier1_exact_statics_meet_the_gate(measured):
+    tier1 = [row for row in measured if row[0]["tier"] == 1]
+    assert len(tier1) >= 120
+    for record, _, static, block in tier1:
+        assert static <= TIER1_GATE, (record["id"], static)
+        assert block <= TIER1_GATE, (record["id"], block)
+
+
+def test_band_pairs_on_metal_rules(measured):
+    band = [row for row in measured if row[0]["tier"] == 2]
+    assert METAL_BAND_MISSES <= {row[0]["id"] for row in band}
+    for record, _, static, block in band:
+        missed = max(static, block) > BAND_GATE
+        assert missed == (record["id"] in METAL_BAND_MISSES), (record["id"], static, block)

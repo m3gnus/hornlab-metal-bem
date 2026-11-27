@@ -371,18 +371,55 @@ def validate_session_with_native_helper(
 ) -> dict[str, Any]:
     """Run the native helper's contract validator for one session manifest."""
     status = assert_native_runtime_available(config, run_smoke_test=True)
-    command = _native_helper_command(
-        status,
-        "validate_session",
-        str(session_manifest_path),
-        str(result_path),
+    return _run_sessionless_op(
+        status, "validate_session", str(session_manifest_path), result_path=Path(result_path),
+        timeout=(config or MetalNativeRuntimeConfig()).smoke_timeout_s,
     )
+
+
+def burton_miller_pair_moments(
+    pairs: list[dict[str, Any]],
+    *,
+    terms: int,
+    work_dir: Path,
+    config: MetalNativeRuntimeConfig | None = None,
+) -> dict[str, Any]:
+    """Real Burton–Miller Taylor moments (about k0 = 0) of single triangle pairs.
+
+    A qualification hook, not a solve route: each pair is classified and
+    integrated as a real band's moment pass would integrate it (tier 1 with
+    the exact static inner integrals), for the golden pair vectors of
+    ``docs/near-field-moments.md``. Each pair gives ``test`` and ``trial``
+    vertices (3 x 3, as integrated), ``test_normal``, ``trial_normal`` and
+    ``order_k``, the wavenumber whose oscillation sets the quadrature orders.
+    Returns, per pair, ``terms`` x 21 moments in the schema's order, the tier
+    and path taken, and timings.
+    """
+    from .session import INDEX_BASE, METAL_STANDARD_SCHEMA, write_json_manifest
+
+    status = assert_native_runtime_available(config, run_smoke_test=True)
+    payload = {
+        "schema": METAL_STANDARD_SCHEMA,
+        "index_base": INDEX_BASE,
+        "op": "burton_miller_pair_moments",
+        "terms": int(terms),
+        "pairs": pairs,
+    }
+    payload_path = write_json_manifest(payload, Path(work_dir) / "pair-moments.json")
+    return _run_sessionless_op(
+        status, "burton_miller_pair_moments", str(payload_path),
+        result_path=Path(work_dir) / "pair-moments-result.json",
+        timeout=(config or MetalNativeRuntimeConfig()).operation_timeout_s,
+    )
+
+
+def _run_sessionless_op(
+    status: MetalNativeRuntimeStatus, op: str, *args: str, result_path: Path, timeout: float | None,
+) -> dict[str, Any]:
+    """Run one helper op that needs no session and read its JSON result."""
+    command = _native_helper_command(status, op, *args, str(result_path))
     try:
-        result = _run_native_command(
-            command,
-            cwd=status.backend_dir,
-            timeout=(config or MetalNativeRuntimeConfig()).smoke_timeout_s,
-        )
+        result = _run_native_command(command, cwd=status.backend_dir, timeout=timeout)
     except (OSError, subprocess.TimeoutExpired) as exc:
         raise RuntimeError(f"Failed to launch Swift/Metal native helper: {exc}") from exc
 
@@ -391,9 +428,9 @@ def validate_session_with_native_helper(
         stdout = result.stdout.strip()
         message = stderr or stdout or f"Swift helper exited with {result.returncode}"
         raise RuntimeError(f"Swift/Metal native helper failed: {message}")
-    if not Path(result_path).is_file():
+    if not result_path.is_file():
         raise RuntimeError(f"Swift/Metal native helper did not write {result_path}")
-    return json.loads(Path(result_path).read_text(encoding="utf-8"))
+    return json.loads(result_path.read_text(encoding="utf-8"))
 
 
 class MetalNativeStandardSession:

@@ -10954,7 +10954,7 @@ func main(_ args: [String]) throws {
     guard let op = args.first else {
         try fail("usage: HornlabMetalBemNative <operation> <session.json> [<payload.json>] <result.json>")
     }
-    if op != "validate_session" {
+    if op != "validate_session" && op != "burton_miller_pair_moments" {
         MetalWarmup.shared.begin()
     }
     if op == "validate_session" {
@@ -11010,6 +11010,11 @@ func main(_ args: [String]) throws {
             payloadPath: args[2],
             resultPath: args[3]
         )
+    } else if op == "burton_miller_pair_moments" {
+        guard args.count == 3 else {
+            try fail("usage: HornlabMetalBemNative.swift burton_miller_pair_moments <payload.json> <result.json>")
+        }
+        try burtonMillerPairMoments(payloadPath: args[1], resultPath: args[2])
     } else if op == "evaluate_standard_exterior" {
         guard args.count == 4 else {
             try fail("usage: HornlabMetalBemNative.swift evaluate_standard_exterior <session.json> <payload.json> <result.json>")

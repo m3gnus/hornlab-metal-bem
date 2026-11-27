@@ -6,10 +6,14 @@ frozen before the first run:
 
 - Same quadrature rule (the band's top-frequency orders): every unit block
   within 1e-8 of its largest entry. The series is truncated at 1e-9 per point
-  and rounding adds about exp(6) x 1e-16.
+  and rounding adds about exp(6) x 1e-16. Tier-1 units of a real band take
+  exact static inner integrals instead (docs/near-field-moments.md), which
+  have no same-rule direct counterpart; they are gated against the direct
+  assembly below, and on their own against the golden pair vectors
+  (test_near_field_golden_native.py).
 - Against the per-frequency direct assembly, whose orders follow each k:
   within 1e-3 per unit block (quadrature-level; the adaptive tolerance is
-  1e-5 and small leaves loosen it).
+  1e-5 and small leaves loosen it), quadrature and exact-static units alike.
 - End results of a sweep on moments against frequencies solved one at a time
   (always direct): field and surface pressure within 1e-4 relative L2.
 """
@@ -59,6 +63,7 @@ def _assert_rebuilt_blocks_match(report):
     for case in used:
         assert case["max_rel_same_rule"] < SAME_RULE, case
         assert case["max_rel_direct"] < DIRECT, case
+        assert case["max_rel_static_direct"] < DIRECT, case
     return used
 
 
@@ -92,6 +97,21 @@ def test_thin_fold_graded_and_near_blocks_match_direct(tmp_path):
     report = _check(tmp_path, _thin_fold_buffers(), [0.5, 3.0, 6.0, 9.0])
     assert report["singular_graded_pairs"] > 0 and report["near_items"] > 0, report
     _assert_rebuilt_blocks_match(report)
+
+
+def test_thin_fold_real_band_uses_exact_statics(tmp_path):
+    """The sliver cap and the 20 mm gap (2 % of the face) are tier 1: a real
+    band integrates them with exact static inner integrals, a complex band
+    (above) with its quadrature rules."""
+    _require_native()
+    report = _check(tmp_path, _thin_fold_buffers(), [0.5, 1.0, 1.5, 2.0])
+    band, = report["bands"]
+    assert not band["complex_moments"], band
+    assert band["exact_static_units"] == report["tier1_units"] > 0, report
+    # Every unit of the thin fold is tier 1 except the far pair of the
+    # sliver cap and the lower face.
+    used = _assert_rebuilt_blocks_match(report)
+    assert all(case["exact_static_units"] == report["tier1_units"] for case in used), used
 
 
 @pytest.mark.parametrize("symmetry_plane", [None, "yz"])
