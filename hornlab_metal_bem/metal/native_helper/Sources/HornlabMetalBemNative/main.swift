@@ -9846,6 +9846,13 @@ func assembleSolveEvaluateStandardNeumannBatch(
         )
     }
     let solveConcurrency = pipelineAssembly ? try requestedSolveConcurrency() : 1
+    // Burton-Miller near and singular quadrature is integrated once per band
+    // of this batch's frequencies and rebuilt at each one.
+    let burtonMillerSweep = hasBurtonMiller
+        ? BurtonMillerMomentSweep(wavenumbers: cases.indices
+            .filter { (cases[$0]["formulation"] as? String) == "burton_miller" }
+            .map { caseKs[$0] })
+        : nil
     let includeDuffyBlocks = assemblyMode == "corrected"
     var pendingAssembly: ResidentMetalContext.PendingAssembly? = nil
     let solveResults = CaseSolveResults()
@@ -10208,7 +10215,7 @@ func assembleSolveEvaluateStandardNeumannBatch(
             // RHS columns differ (B q_s).
             (assembly, extraRhs) = try assembleBurtonMillerMetal(
                 geom: geom, neumanns: [neumann] + caseExtraNeumanns[caseIndex], k: k,
-                residentContext: context
+                residentContext: context, sweep: burtonMillerSweep
             )
             apertureCoupling = nil
             solve = try solveDenseForCase(
@@ -10990,6 +10997,15 @@ func main(_ args: [String]) throws {
             try fail("usage: HornlabMetalBemNative.swift assemble_solve_evaluate_standard_neumann_batch <session.json> <payload.json> <result.json>")
         }
         try assembleSolveEvaluateStandardNeumannBatch(
+            sessionManifestPath: args[1],
+            payloadPath: args[2],
+            resultPath: args[3]
+        )
+    } else if op == "check_burton_miller_moments" {
+        guard args.count == 4 else {
+            try fail("usage: HornlabMetalBemNative.swift check_burton_miller_moments <session.json> <payload.json> <result.json>")
+        }
+        try checkBurtonMillerMoments(
             sessionManifestPath: args[1],
             payloadPath: args[2],
             resultPath: args[3]

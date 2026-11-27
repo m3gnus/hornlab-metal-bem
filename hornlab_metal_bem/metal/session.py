@@ -7,6 +7,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 import json
+import math
 from numbers import Integral
 from pathlib import Path
 from pathlib import PurePosixPath
@@ -552,8 +553,24 @@ def _validate_manifest_contract(manifest: dict[str, Any]) -> None:
         _validate_field_manifest(manifest)
     elif op == "evaluate_standard_exterior_batch":
         _validate_batch_field_manifest(manifest)
+    elif op == "check_burton_miller_moments":
+        _validate_moment_check_manifest(manifest)
     else:
         raise ValueError(f"Unsupported Metal session op: {op!r}")
+
+
+def _validate_moment_check_manifest(manifest: dict[str, Any]) -> None:
+    ks = manifest.get("k_values")
+    if not isinstance(ks, list) or not ks:
+        raise ValueError("check_burton_miller_moments requires non-empty k_values")
+    for k in ks:
+        if isinstance(k, bool) or not isinstance(k, (int, float)) or not math.isfinite(k) or k <= 0:
+            raise ValueError("check_burton_miller_moments k_values must be positive and finite")
+    if not isinstance(manifest.get("every_band", False), bool):
+        raise ValueError("every_band must be a boolean")
+    limit = manifest.get("memory_limit_bytes")
+    if limit is not None and (isinstance(limit, bool) or not isinstance(limit, Integral) or limit < 0):
+        raise ValueError("memory_limit_bytes must be a non-negative integer")
 
 
 def _validate_descriptor(

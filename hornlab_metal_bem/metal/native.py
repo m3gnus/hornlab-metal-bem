@@ -710,6 +710,57 @@ class MetalNativeStandardSession:
             matrix_layout=str(result["matrix_layout"]),
         )
 
+    def check_burton_miller_moments(
+        self,
+        k_values: Any,
+        *,
+        memory_limit_bytes: int | None = None,
+        every_band: bool = False,
+        operation_id: str | None = None,
+    ) -> dict[str, Any]:
+        """Compare moment-rebuilt Burton–Miller pair blocks with direct ones.
+
+        A qualification hook, not a solve route. The helper plans the moment
+        bands for ``k_values`` as one batch would (``memory_limit_bytes``
+        replaces the default quarter of physical memory) and, for every k,
+        reports the largest block difference relative to each unit's largest
+        entry: ``max_rel_same_rule`` against direct integration with the same
+        quadrature orders (only the series truncation and rounding differ)
+        and ``max_rel_direct`` against the per-frequency direct assembly.
+        Bands a batch would assemble directly report no difference, unless
+        ``every_band`` makes every band that fits in memory use moments
+        however few its frequencies (the batch path never does that).
+        """
+        from .session import (
+            INDEX_BASE,
+            METAL_STANDARD_SCHEMA,
+            read_json_manifest,
+            write_json_manifest,
+        )
+
+        self._ensure_open()
+        ks = [float(np.float32(k)) for k in np.atleast_1d(np.asarray(k_values, dtype=float))]
+        op_id = operation_id or _operation_id("bm-moment-check", ks[0] if ks else 0.0)
+        op_dir = self.info.work_dir / op_id
+        payload: dict[str, Any] = {
+            "schema": METAL_STANDARD_SCHEMA,
+            "index_base": INDEX_BASE,
+            "op": "check_burton_miller_moments",
+            "session_id": self.info.session_id,
+            "k_values": ks,
+            "every_band": bool(every_band),
+        }
+        if memory_limit_bytes is not None:
+            payload["memory_limit_bytes"] = int(memory_limit_bytes)
+        payload_path = write_json_manifest(payload, op_dir / "check.json")
+        result_path = op_dir / "check-result.json"
+        self._run_native_helper(
+            "check_burton_miller_moments",
+            payload_path=payload_path,
+            result_path=result_path,
+        )
+        return read_json_manifest(result_path)
+
     def assemble_standard_neumann_batch(
         self,
         frequency_hz: NDArray[Any],
