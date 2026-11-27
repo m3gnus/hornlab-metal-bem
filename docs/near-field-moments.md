@@ -109,7 +109,7 @@ system result by under 2 %):
 
 | Tier | Pairs | Integration |
 |---|---|---|
-| 1 | s < 0.1; closeness < 0.15 | exact static inner integrals (§4), adaptive outer rule with a contact floor |
+| 1 | s < 0.1; closeness < 0.15; touching pairs that fold (below) | exact static inner integrals (§4), adaptive outer rule with a contact floor |
 | band | 0.1 <= s < 0.25 / 0.25 <= s < 0.5 | conical tensor Gauss 16 / 8 per face |
 | band | 0.15 <= closeness < 0.3 | Sauter-Schwab (Duffy) 12 |
 | outside P | the rest | the engine's own rules |
@@ -120,27 +120,32 @@ production meshes; below s = 0.1 and closeness = 0.15 no fixed rule did.
 Metal-BEM's own near set (centre distance below 1.5 face sizes, all touching
 pairs) is larger and keeps its adaptive rules.
 
-**Known gaps.** Eleven golden band pairs miss the 1e-4 band gate with their
-tier's rule (flagged `exceeds_tier_gate`):
+**Folds.** Closeness sees vertices only, so a touching pair can sit in the
+band while its faces' interiors fold close onto each other (a fin: the free
+vertices project outside the other face), or while a skewed contact meets at
+a right angle; Duffy 12 misses 1e-4 on both, and on folds no fixed order
+converges. A touching pair of the band therefore goes to tier 1 when it
+folds:
 
-- **Folds** (`vertex-13`, `vertex-65`, `vertex-74`): touching faces whose
-  interiors come within 0.3-1% of their distance to the contact while their
-  free vertices project outside the other face. Closeness sees vertices only,
-  so it stays at 0.20-0.22; Duffy 12 errs by 2e-2 to 0.9 and Duffy 24 and 32
-  disagree by up to 0.18, so no fixed order converges.
-- **Skewed edge contacts** (`edge-skew-45`, `-90`, `-270`, `-330`, closeness
-  0.179): Duffy 24 and 32 agree to about 1e-8, but Duffy 12 misses by 1.1e-4
-  to 5.9e-3.
-- **Skewed vertex contacts** (`vertex-5`, `-22`, `-49`, `-61`, closeness 0.16
-  to 0.19): Duffy 12 misses by 8.7e-4 to 2.6e-3.
+- **vertex contact:** its *fold distance*, the smaller of each face's far
+  edge (the edge opposite the shared vertex) to the other face, exact
+  segment-to-triangle distance over `dmax`, is below 0.15 (the tier 1
+  closeness);
+- **edge contact:** its faces open less than a right angle (the angle between
+  the half-planes about the shared edge, from each face's free vertex
+  perpendicular to the edge: 0 folded flat, 180 degrees coplanar; cosine above
+  1e-3), or open at a right angle (cosine within 1e-3 of 0) with closeness
+  below 0.2.
 
-On production meshes the band rules met 1e-4 on every sampled pair in their
-ranges, and none of the 3,341 band touching pairs of the thin-walled horn
-above folds within 20 degrees; synthetic geometry is harsher. Metal-BEM's own
-Duffy orders by closeness (`BurtonMiller.swift`, comment at the singular-order
-table) were not run on these pairs. Detecting folds (for example by the fold
-angle where the faces' projections overlap) and a higher order or tier 1 for
-skewed contacts are open.
+The fold test only moves band pairs to tier 1; it adds nothing to P. It was
+set on a synthetic probe of 377 touching band pairs (260 random vertex
+contacts, 117 skewed edge contacts opening 20 to 140 degrees) against the
+exact reference: every pair Duffy 12 left above 1e-4 had a fold distance
+below 0.13 or opened at most a right angle (at a right angle, with
+closeness below 0.2). On the thin-walled folded horn it promotes 26 of the
+3,341 band touching pairs (22 edge and 4 vertex contacts); P is unchanged. The eleven golden pairs that first showed the gap
+(three folds, eight skewed contacts) are now tier 1 and within its gate;
+`image-edge-10` (20 degrees) moved with them.
 
 ## 4. Exact inner integrals over a flat triangle
 
@@ -240,7 +245,7 @@ at the reference's 1e-9 contact floor; their error is far below the gates),
 an independent `check` (with the
 fixed rules' own `rule_agreement`, so only a converged check counts), the
 `production_static_difference` of BEAT's production rules at generation and
-`exceeds_tier_gate` for the known gaps of §3.
+`exceeds_tier_gate` (no record carries it since the fold test of §3).
 
 **Reference.** The exact inner integrals of §4 with an outer tolerance of
 1e-11 and a contact floor of 1e-9. Independent checks where a fixed rule

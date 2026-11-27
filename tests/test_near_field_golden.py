@@ -60,8 +60,62 @@ def test_classification(golden):
             assert order == (0 if tier == 1 else 16 if measure < c["band_tensor_split"] else 8)
         else:
             assert measure < c["singular_closeness"]
-            assert tier == (1 if measure < c["tier1_closeness"] else 2)
+            folded = _folds(record, c["tier1_closeness"])
+            assert tier == (1 if measure < c["tier1_closeness"] or folded else 2), record["id"]
             assert order == (0 if tier == 1 else 12)
+
+
+def _closest_on_triangle(p, a, b, c):
+    """Closest point of triangle abc to p (Ericson, Real-Time Collision Detection, 5.1.5)."""
+    ab, ac, ap = b - a, c - a, p - a
+    d1, d2 = ab @ ap, ac @ ap
+    if d1 <= 0 and d2 <= 0:
+        return a
+    bp = p - b
+    d3, d4 = ab @ bp, ac @ bp
+    if d3 >= 0 and d4 <= d3:
+        return b
+    vc = d1 * d4 - d3 * d2
+    if vc <= 0 and d1 >= 0 and d3 <= 0:
+        return a + d1 / (d1 - d3) * ab
+    cp = p - c
+    d5, d6 = ab @ cp, ac @ cp
+    if d6 >= 0 and d5 <= d6:
+        return c
+    vb = d5 * d2 - d1 * d6
+    if vb <= 0 and d2 >= 0 and d6 <= 0:
+        return a + d2 / (d2 - d6) * ac
+    va = d3 * d6 - d5 * d4
+    if va <= 0 and d4 - d3 >= 0 and d5 - d6 >= 0:
+        return b + (d4 - d3) / ((d4 - d3) + (d5 - d6)) * (c - b)
+    denominator = 1.0 / (va + vb + vc)
+    return a + vb * denominator * ab + vc * denominator * ac
+
+
+def _folds(record, tier1_closeness):
+    """The fold test of section 3, sampled independently of the engines (an upper bound on the fold distance)."""
+    test, trial = np.asarray(record["test"], float), np.asarray(record["trial"], float)
+    shared_test = [any(np.linalg.norm(v - w) < 1e-12 for w in trial) for v in test]
+    shared_trial = [any(np.linalg.norm(v - w) < 1e-12 for w in test) for v in trial]
+    diameter = max(max(np.linalg.norm(t[i] - t[(i + 1) % 3]) for i in range(3)) for t in (test, trial))
+    if record["kind"] == "vertex_adjacent":
+        fold = np.inf
+        for own, other, shared in ((test, trial, shared_test), (trial, test, shared_trial)):
+            apex = shared.index(True)
+            p, q = own[(apex + 1) % 3], own[(apex + 2) % 3]
+            for t in np.linspace(0.0, 1.0, 4001):
+                x = p + t * (q - p)
+                fold = min(fold, np.linalg.norm(x - _closest_on_triangle(x, *other)))
+        return fold / diameter < tier1_closeness
+    if record["kind"] == "edge_adjacent":
+        i1, i2 = [i for i in range(3) if shared_test[i]]
+        edge = (test[i2] - test[i1]) / np.linalg.norm(test[i2] - test[i1])
+        a = test[shared_test.index(False)] - test[i1]
+        b = trial[shared_trial.index(False)] - test[i1]
+        a, b = a - (a @ edge) * edge, b - (b @ edge) * edge
+        opening = (a @ b) / (np.linalg.norm(a) * np.linalg.norm(b))
+        return opening > 1e-3 or (opening > -1e-3 and record["measure"] < 0.2)
+    return False
 
 
 def test_recorded_checks(golden):
@@ -72,14 +126,15 @@ def test_recorded_checks(golden):
         assert record["check"]["reference_difference"] < 1e-8, record["id"]
 
 
-def test_known_gaps_are_band_only(golden):
-    """Tier 1 meets its gate; the flag marks exactly the band pairs that miss theirs."""
+def test_every_pair_meets_its_tier_gate(golden):
+    """Every pair's production rule meets its tier's gate; the fold test leaves no known gap."""
     for record in golden["pairs"]:
         gate = 1e-6 if record["tier"] == 1 else 1e-4
         assert record["exceeds_tier_gate"] == (record["production_static_difference"] > gate), record["id"]
-    gaps = [r for r in golden["pairs"] if r["exceeds_tier_gate"]]
-    assert all(r["tier"] == 2 for r in gaps)
-    assert len(gaps) <= 15
+        assert not record["exceeds_tier_gate"], record["id"]
+    promoted = {"edge-skew-45", "edge-skew-90", "edge-skew-270", "edge-skew-330", "vertex-5", "vertex-13",
+                "vertex-22", "vertex-49", "vertex-61", "vertex-65", "vertex-74"}
+    assert {r["id"] for r in golden["pairs"] if r["id"] in promoted and r["tier"] == 1} == promoted
 
 
 def _unit_normal(tri):
