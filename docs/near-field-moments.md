@@ -35,7 +35,7 @@ listed order (`1 - xi - eta`, `xi`, `eta`); `curl phi_i = n x grad phi_i`
 with `n` the face's kernel normal. Mirror-image pairs integrate the reflected
 trial face (vertices `R y_j`, vertex order kept) with the reflected normal
 `R n_y` and the reflected curls `det(R) R curl psi_j` (BEAT's `reflect_curl`;
-Metal-BEM's `orientation * (n_R x grad_R psi)`, which is the same vector). The
+Metal-BEM's `orientation * n_R x (n_R x e_opp / jac)`, the same vector). The
 reflected vertex order is kept, so an image face's geometric orientation and
 its normal disagree when `det(R) = -1`.
 
@@ -155,9 +155,10 @@ complex-band records.
 order, and `n_y` the trial face's kernel normal (equal to `+-n_o`). At a test
 point x: `d = (x - y1).n` with `n = +-n_o` on the side of `n_y` (zero below
 1e-12 of the face size; measuring along `n_o` rather than a normal carried
-in Float32 keeps the face's own points in its plane), `rho0 = x - d n`. Per edge e, from `a_e` along unit `t_e` with length `L_e`
-and outward in-plane normal `m_e = t_e x n_o` (`n_o` the face's geometric
-normal, so `m_e` points out whatever the sign of `n_y`):
+in Float32 keeps the face's own points in its plane), `rho0 = x - d n`.
+Per edge e, from `a_e` along unit `t_e` with length `L_e` and outward
+in-plane normal `m_e = t_e x n_o` (`n_o` the face's geometric normal, so
+`m_e` points out whatever the sign of `n_y`):
 `P0 = (a_e - rho0).m_e`, `l- = (a_e - rho0).t_e`, `l+ = l- + L_e`,
 `R0^2 = P0^2 + d^2`, `R+- = sqrt(R0^2 + l+-^2)`.
 
@@ -257,9 +258,11 @@ normalisation independently of either engine.
 - *Blocks*: `A` and `C` contracted from the eight recorded terms and from the
   implementation's moments truncated to the same eight terms, at
   `k dmax = 0.05, 0.3, 1`; relative Frobenius error, the larger of A and C.
-  Eight terms do not converge the series at `k dmax = 1` (the tail is up to
-  about 7e-2), so this checks the moments in block units, not the blocks of
-  the full kernel.
+  Eight terms do not converge the series at `k dmax = 1`: the term-count
+  bound `x^8/7!/(1-x/8)` at the set's largest reach of 1.85 dmax gives a
+  tail of about 3.5e-2. Both sides are cut at the same eight terms (as
+  BEAT's test does), so this checks the moments in block units, not the
+  blocks of the full kernel.
 
 | Tier | Static moments | Blocks |
 |---|---|---|
