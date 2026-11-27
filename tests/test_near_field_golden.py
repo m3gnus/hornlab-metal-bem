@@ -50,6 +50,8 @@ def test_schema_and_derived_moments(golden):
 
 def test_classification(golden):
     c = golden["classification"]
+    assert (c["separation"], c["singular_closeness"], c["tier1_separation"], c["tier1_closeness"],
+            c["band_tensor_split"]) == (0.5, 0.3, 0.1, 0.15, 0.25)
     for record in golden["pairs"]:
         measure, tier, order = record["measure"], record["tier"], record["rule_order"]
         if record["kind"] == "regular":
@@ -71,10 +73,27 @@ def test_recorded_checks(golden):
 
 
 def test_known_gaps_are_band_only(golden):
-    """Tier 1 always meets its gate; the flagged gaps are band pairs and few."""
+    """Tier 1 meets its gate; the flag marks exactly the band pairs that miss theirs."""
+    for record in golden["pairs"]:
+        gate = 1e-6 if record["tier"] == 1 else 1e-4
+        assert record["exceeds_tier_gate"] == (record["production_static_difference"] > gate), record["id"]
     gaps = [r for r in golden["pairs"] if r["exceeds_tier_gate"]]
     assert all(r["tier"] == 2 for r in gaps)
     assert len(gaps) <= 15
+
+
+def _unit_normal(tri):
+    tri = np.asarray(tri, float)
+    n = np.cross(tri[1] - tri[0], tri[2] - tri[0])
+    return n / np.linalg.norm(n)
+
+
+def test_normals(golden):
+    """Normals follow the vertex order, except an image trial face's (reflected)."""
+    for record in golden["pairs"]:
+        np.testing.assert_allclose(record["test_normal"], _unit_normal(record["test"]), atol=1e-12)
+        sign = -1.0 if record["image"] and np.prod(record["transform_signs"]) < 0 else 1.0
+        np.testing.assert_allclose(record["trial_normal"], sign * _unit_normal(record["trial"]), atol=1e-12)
 
 
 def _triangle_rule(order):
@@ -133,3 +152,21 @@ def test_separated_pairs_recomputed(golden):
             assert np.linalg.norm(mine[n, 12:21] - theirs[n, 12:21]) <= 1e-8 * scale, (record["id"], n)
             d_scale = max(np.linalg.norm(theirs[n, :12]), scale / diameter)
             assert np.linalg.norm(mine[n, :12] - theirs[n, :12]) <= 1e-8 * d_scale, (record["id"], n)
+
+
+def test_polynomial_terms_of_every_pair(golden):
+    """Terms whose integrands are polynomials (r^(n-1) for odd n, r^(n-3) for odd
+    n >= 3) are integrated exactly by Gauss 10 on each face, so every record,
+    touching and image pairs included, pins the layout, signs and normalisation."""
+    for record in golden["pairs"]:
+        # Touching faces share quadrature points (r = 0): the singular terms,
+        # unused here, come out infinite.
+        with np.errstate(divide="ignore", invalid="ignore"):
+            mine = _moments(record["test"], record["trial"], record["test_normal"], record["trial_normal"], 6, order=10)
+        theirs = np.asarray(record["moments"], float).reshape(golden["terms"], 25)[:6, :21]
+        for n in (1, 3, 5):
+            scale = np.linalg.norm(theirs[n, 12:21])
+            assert np.linalg.norm(mine[n, 12:21] - theirs[n, 12:21]) <= 1e-9 * scale, (record["id"], n)
+        for n in (3, 5):
+            scale = max(np.linalg.norm(theirs[n, :12]), 1e-300)
+            assert np.linalg.norm(mine[n, :12] - theirs[n, :12]) <= 1e-9 * max(scale, np.linalg.norm(theirs[n, 12:21])), (record["id"], n)
