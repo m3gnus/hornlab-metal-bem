@@ -11,7 +11,8 @@ outer rule, other touching pairs with Metal-BEM's own Duffy rules. Gates are the
 - blocks: ``A = -D + (i/k) H`` and ``C = S + (i/k) K'`` contracted from the
   eight recorded terms on both sides at ``k dmax = 0.05, 0.3, 1``, relative
   Frobenius error, the larger of A and C;
-- tier 1: 1e-6 on both; band: 1e-4 on both.
+- tier 1: 1e-6 on both; band: 1e-4 on both, and 1e-8 for the separated band
+  pairs, whose inner integrals are exact too (measured: below 1e-10).
 
 Metal-BEM's band rules are not the spec's (it keeps its own Duffy orders by
 closeness for touching pairs). ``METAL_BAND_MISSES`` names the band
@@ -33,6 +34,7 @@ from native_helper_guard import require_fresh_native_helper
 GOLDEN = Path(__file__).parent / "fixtures" / "near_field_golden_pairs.json"
 TIER1_GATE = 1e-6
 BAND_GATE = 1e-4
+EXACT_INNER_GATE = 1e-8
 K_DMAX = (0.05, 0.3, 1.0)
 
 # Band pairs on Metal-BEM's own Duffy rules (orders 10 for closeness 0.15 to
@@ -140,7 +142,9 @@ def test_tier1_exact_statics_meet_the_gate(measured):
 def test_band_pairs_on_metal_rules(measured):
     band = [row for row in measured if row[0]["tier"] == 2]
     assert METAL_BAND_MISSES <= {row[0]["id"] for row in band}
-    for record, _, static, block in band:
+    for record, entry, static, block in band:
+        if entry["path"] == "exact_inner":
+            assert max(static, block) <= EXACT_INNER_GATE, (record["id"], static, block)
         missed = max(static, block) > BAND_GATE
         assert missed == (record["id"] in METAL_BAND_MISSES), (record["id"], static, block)
 

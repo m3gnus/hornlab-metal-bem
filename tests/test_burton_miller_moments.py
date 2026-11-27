@@ -117,6 +117,20 @@ def test_thin_fold_real_band_uses_exact_inner_integrals(tmp_path):
     assert all(case["exact_inner_units"] == band["exact_inner_units"] for case in used), used
 
 
+def test_thin_fold_mirror_images_use_exact_inner_integrals(tmp_path):
+    """With a yz mirror the fold's faces on x = 0 meet their own images:
+    touching and separated image units of tier 1 take the exact path too."""
+    _require_native()
+    ks = [0.5, 1.0, 1.5, 2.0]
+    plain = _check(tmp_path, _thin_fold_buffers(), ks, name="plain")
+    report = _check(tmp_path, _thin_fold_buffers(), ks, symmetry_plane="yz", name="mirror")
+    band, = report["bands"]
+    assert not band["complex_moments"], band
+    # The image pairs add tier-1 units to the fold's own.
+    assert band["tier1_units"] > plain["bands"][0]["tier1_units"] > 0, (band, plain["bands"])
+    _assert_rebuilt_blocks_match(report)
+
+
 @pytest.mark.parametrize("symmetry_plane", [None, "yz"])
 def test_wide_sweep_splits_into_real_and_complex_bands(tmp_path, symmetry_plane):
     _require_native()

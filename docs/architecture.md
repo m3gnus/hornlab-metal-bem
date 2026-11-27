@@ -89,8 +89,8 @@ moments of the shared schema less the 4 that are row sums and the total of the
 `ik(n_x·n_y)G` and `−(i/k)G curl·curl` terms. The moment pass runs the
 adaptive and Duffy rules with the quadrature orders of the band's top
 frequency, so every frequency of the band is integrated at least as finely
-as a direct assembly would; in a real band the inner integrals of most units
-are exact instead (below).
+as a direct assembly would; in a real band the inner integrals of the units
+in the near-field set P are exact instead (below).
 
 - **Exact inner integrals.** About `k0 = 0` every moment is an integral of a
   power of r over the flat source face, which the Wilton/Graglia recursions
@@ -112,8 +112,10 @@ are exact instead (below).
   results are unchanged; thin walls and folds have many. Against the golden pair
   vectors (`burton_miller_pair_moments`, `tests/test_near_field_golden_native.py`)
   every tier-1 pair is within 3.3e-8 (static moments) and 4.6e-8 (blocks);
-  against direct assembly the exact-inner units differ by the quadrature's
-  own 1e-5 tolerance (`max_rel_exact_direct`).
+  against direct assembly the exact-inner units differ by about the
+  quadrature's own 1e-5 tolerance (`max_rel_exact_direct`, gated at 1e-3
+  like the other direct comparisons; the golden vectors hold them to 1e-6
+  for tier 1 and 1e-8 for the rest).
 
 - **Term count.** A unit with `x = max|k−k0|·reach` (reach: its largest vertex
   distance) keeps the smallest `N > x` terms whose omitted tail,

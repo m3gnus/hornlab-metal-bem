@@ -398,6 +398,8 @@ def burton_miller_pair_moments(
     from .session import INDEX_BASE, METAL_STANDARD_SCHEMA, write_json_manifest
 
     status = assert_native_runtime_available(config, run_smoke_test=True)
+    # The helper runs in its backend directory: hand it absolute paths.
+    work_dir = Path(work_dir).resolve()
     payload = {
         "schema": METAL_STANDARD_SCHEMA,
         "index_base": INDEX_BASE,
@@ -405,10 +407,10 @@ def burton_miller_pair_moments(
         "terms": int(terms),
         "pairs": pairs,
     }
-    payload_path = write_json_manifest(payload, Path(work_dir) / "pair-moments.json")
+    payload_path = write_json_manifest(payload, work_dir / "pair-moments.json")
     return _run_sessionless_op(
         status, "burton_miller_pair_moments", str(payload_path),
-        result_path=Path(work_dir) / "pair-moments-result.json",
+        result_path=work_dir / "pair-moments-result.json",
         timeout=(config or MetalNativeRuntimeConfig()).operation_timeout_s,
     )
 
