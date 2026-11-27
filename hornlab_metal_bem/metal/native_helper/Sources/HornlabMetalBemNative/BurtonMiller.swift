@@ -37,14 +37,18 @@ private typealias V4 = SIMD4<Double>
 
 // MARK: - Quadrature settings
 
-private struct BMQuadratureSettings {
+// Sendable: the order table is written once, before any use, and never again.
+private struct BMQuadratureSettings: @unchecked Sendable {
     // ln(1/tolerance) for the Gauss order estimate below.
     let logTolerance: Double
     // orderRatio[n] is the smallest panel ratio at which order n meets the
     // tolerance (see bmOrder): a table, so the hot loops take no logarithm.
     // Built once for the standard settings; nil for a loosened leaf, which
-    // uses the closed form instead of allocating a table per leaf.
-    let orderRatio: [Double]?
+    // uses the closed form instead of allocating a table per leaf. A plain
+    // pointer: an array here is retained and released on every copy of the
+    // settings, and those atomic updates of one shared count serialised the
+    // quadrature threads (several times slower on thin-walled meshes).
+    let orderRatio: UnsafePointer<Double>?
     // An outer test piece is cut until, for every feature, its extent
     // across and along is at most this multiple of the distance.
     let splitRatio: Double
@@ -54,29 +58,28 @@ private struct BMQuadratureSettings {
     let minOrder: Int
     let maxOrder: Int
 
-    init(logTolerance: Double, splitRatio: Double, directRatio: Double,
-         maxDepth: Int, minOrder: Int, maxOrder: Int, table: Bool = true) {
-        self.logTolerance = logTolerance
-        self.splitRatio = splitRatio; self.directRatio = directRatio
-        self.maxDepth = maxDepth; self.minOrder = minOrder; self.maxOrder = maxOrder
-        // Order n meets the tolerance once logTolerance/(2 asinh(ratio)) <= n.
-        orderRatio = table
-            ? (0...maxOrder).map { $0 == 0 ? .infinity : sinh(logTolerance/(2*Double($0))) }
-            : nil
-    }
-
     // The same rule at another tolerance (a leaf's), without a table.
     func with(logTolerance: Double) -> BMQuadratureSettings {
-        BMQuadratureSettings(logTolerance: logTolerance, splitRatio: splitRatio,
-                             directRatio: directRatio, maxDepth: maxDepth,
-                             minOrder: minOrder, maxOrder: maxOrder, table: false)
+        BMQuadratureSettings(logTolerance: logTolerance, orderRatio: nil,
+                             splitRatio: splitRatio, directRatio: directRatio,
+                             maxDepth: maxDepth, minOrder: minOrder, maxOrder: maxOrder)
+    }
+
+    // Order n meets the tolerance once logTolerance/(2 asinh(ratio)) <= n.
+    // Allocated once and kept for the life of the process.
+    private static func table(logTolerance: Double, maxOrder: Int) -> UnsafePointer<Double> {
+        let table = UnsafeMutablePointer<Double>.allocate(capacity: maxOrder+1)
+        table[0] = .infinity
+        for n in 1...maxOrder { table[n] = sinh(logTolerance/(2*Double(n))) }
+        return UnsafePointer(table)
     }
 
     // Calibrated on the Speaker2 LF mesh against a 1e-6 run (operator change
     // 6e-6) and on the thin-wall and lip references.
     static let standard = BMQuadratureSettings(
-        logTolerance: log(1/1.0e-5), splitRatio: 2.0, directRatio: 0.5,
-        maxDepth: 200, minOrder: 3, maxOrder: 64
+        logTolerance: log(1/1.0e-5),
+        orderRatio: table(logTolerance: log(1/1.0e-5), maxOrder: 64),
+        splitRatio: 2.0, directRatio: 0.5, maxDepth: 200, minOrder: 3, maxOrder: 64
     )
 }
 
@@ -116,12 +119,17 @@ private let bmDegenerateSeparationRatio = 1.0e-6
 
 // MARK: - Gauss–Legendre on [0, 1]
 
-private struct BMGauss: Sendable {
-    let nodes: [Double]
-    let weights: [Double]
+// Plain pointers into tables built once and kept for the process: the rule
+// is fetched per ray in the polar quadrature, and arrays here are retained
+// and released on every fetch, which made the threads contend on one shared
+// count (profiled: retain/release took most of the CPU time on thin walls).
+private struct BMGauss: @unchecked Sendable {
+    let nodes: UnsafePointer<Double>
+    let weights: UnsafePointer<Double>
+    let count: Int
 }
 
-private func bmGaussRule(_ order: Int) -> BMGauss {
+private func bmGaussRule(_ order: Int) -> (nodes: [Double], weights: [Double]) {
     var nodes: [Double] = [], weights: [Double] = []
     for i in 0..<order {
         var z = cos(Double.pi*(Double(i)+0.75)/(Double(order)+0.5))
@@ -144,12 +152,20 @@ private func bmGaussRule(_ order: Int) -> BMGauss {
         nodes.append((z+1)/2)
         weights.append(1/((1-z*z)*derivative*derivative))
     }
-    return BMGauss(nodes: nodes, weights: weights)
+    return (nodes, weights)
 }
 
-private let bmGaussTable: [BMGauss] = (0...64).map { order in
-    order == 0 ? BMGauss(nodes: [], weights: []) : bmGaussRule(order)
-}
+nonisolated(unsafe) private let bmGaussTable: UnsafePointer<BMGauss> = {
+    let table = UnsafeMutablePointer<BMGauss>.allocate(capacity: 65)
+    for order in 0...64 {
+        let rule = bmGaussRule(order)
+        let nodes = UnsafeMutablePointer<Double>.allocate(capacity: max(1, order))
+        let weights = UnsafeMutablePointer<Double>.allocate(capacity: max(1, order))
+        for i in 0..<order { nodes[i] = rule.nodes[i]; weights[i] = rule.weights[i] }
+        (table+order).initialize(to: BMGauss(nodes: nodes, weights: weights, count: order))
+    }
+    return UnsafePointer(table)
+}()
 
 // MARK: - Faces and distances
 
@@ -529,10 +545,10 @@ private func bmDuffyRule(kind: Int, order: Int) -> BMDuffyRule {
         tx.append(a-b); ty.append(b); sx.append(c-d); sy.append(d); w.append(weight)
     }
     let xs = rule.nodes, ws = rule.weights
-    for a in xs.indices {
-        for b in xs.indices {
-            for c in xs.indices {
-                for d in xs.indices {
+    for a in 0..<rule.count {
+        for b in 0..<rule.count {
+            for c in 0..<rule.count {
+                for d in 0..<rule.count {
                     let xi = xs[b], eta1 = xs[a], eta2 = xs[c], eta3 = xs[d]
                     let eta12 = eta1*eta2, eta123 = eta12*eta3
                     let base = ws[a]*ws[b]*ws[c]*ws[d]
@@ -1362,9 +1378,12 @@ func burtonMillerMomentTermCount(_ x: Double, complex: Bool) -> Int {
 }
 
 // The moment pass costs about this many direct frequencies of the band's top
-// frequency, as a function of the mean stored doubles per unit; a band with
-// fewer frequencies than that (plus one) is assembled directly. Measured on
-// S0, A, B1, B2, M2 and M3 (see docs/architecture.md).
+// frequency, as a function of the mean terms times components per unit; a
+// band with fewer frequencies than that plus one is assembled directly.
+// Measured (27 Nov 2026, M1 Max, release helper) as moment pass over one
+// direct top frequency: S0 1.27 (14.4 terms), A 1.77 (17.1), B1 1.83 (16.6),
+// B2 1.93 (15.1), M2 2.08 (17.3), M3 1.17 (11.1); this rule predicts
+// 1.9-2.4 for them, so it errs towards direct assembly.
 private func bmMomentBreakEven(meanTermComponents: Double) -> Double {
     1.0+0.08*meanTermComponents
 }
@@ -1641,6 +1660,9 @@ final class BurtonMillerMomentSweep {
     private var planCache: ObjectIdentifier? = nil
     private var stores: [Int: BMMomentStore] = [:]
     private var remaining: [Int] = []
+    // Bands whose store was freed early for memory; their remaining
+    // frequencies are assembled directly instead of rebuilding the store.
+    private var evicted: Set<Int> = []
 
     /// A quarter of physical memory unless the request names a limit.
     init(wavenumbers: [Float], memoryLimitBytes: Int? = nil, everyBand: Bool = false) {
@@ -1669,10 +1691,18 @@ final class BurtonMillerMomentSweep {
         plan(cache).firstIndex { $0.ks.contains(k) }
     }
 
+    // Whether the band's next frequency is contracted from moments: the plan
+    // says so and its store was not freed early.
+    fileprivate func usesMoments(_ band: Int, _ cache: BurtonMillerGeometryCache) -> Bool {
+        plan(cache)[band].useMoments && !evicted.contains(band)
+    }
+
+    fileprivate func wasEvicted(_ band: Int) -> Bool { evicted.contains(band) }
+
     // The band's store, built on first use. Stores of other bands still
     // waiting for frequencies (cases out of band order) are freed first when
-    // keeping them would exceed the memory limit; such a band rebuilds its
-    // store if it comes back.
+    // keeping them would exceed the memory limit; such a band assembles its
+    // remaining frequencies directly rather than rebuilding (no thrashing).
     fileprivate func store(_ band: Int, _ cache: BurtonMillerGeometryCache)
         -> (store: BMMomentStore, built: Bool) {
         if let existing = stores[band] { return (existing, false) }
@@ -1681,6 +1711,7 @@ final class BurtonMillerMomentSweep {
         for other in stores.keys.sorted() where live+bands[band].bytes > memoryLimitBytes {
             live -= stores[other]!.band.bytes
             stores[other] = nil
+            evicted.insert(other)
         }
         let store = BMMomentStore(band: bands[band], cache: cache)
         stores[band] = store
@@ -1749,7 +1780,7 @@ func assembleBurtonMillerMetal(
     var seconds: [String: Double] = [:]
     var moments: [String: Any] = ["used": false]
     var evaluations = 0, leaves = 0, depthLimited = 0
-    if let sweep, let band = sweep.bandIndex(for: kd, cache), sweep.plan(cache)[band].useMoments {
+    if let sweep, let band = sweep.bandIndex(for: kd, cache), sweep.usesMoments(band, cache) {
         let (store, built) = sweep.store(band, cache)
         let contractStart = CFAbsoluteTimeGetCurrent()
         blocks = bmContractMoments(store, cache, k: kd)
@@ -1769,6 +1800,7 @@ func assembleBurtonMillerMetal(
             moments = sweep.plan(cache)[band].report()
             moments["used"] = false
             moments["band"] = band
+            if sweep.wasEvicted(band) { moments["direct_reason"] = "store_evicted" }
             sweep.finished(band)
         }
         blocks = bmDirectBlocks(cache, k: kd, orderK: kd)
@@ -1914,11 +1946,12 @@ func checkBurtonMillerMoments(
             try fail("internal error: k \(kd) has no band")
         }
         let band = bands[index]
-        var entry: [String: Any] = ["k": kd, "band": index, "uses_moments": band.useMoments]
+        let useMoments = sweep.usesMoments(index, cache)
+        var entry: [String: Any] = ["k": kd, "band": index, "uses_moments": useMoments]
         let directStart = CFAbsoluteTimeGetCurrent()
         let direct = bmDirectBlocks(cache, k: kd, orderK: kd)
         entry["direct_seconds"] = CFAbsoluteTimeGetCurrent()-directStart
-        if band.useMoments {
+        if useMoments {
             let (store, built) = sweep.store(index, cache)
             if built { entry["build_seconds"] = store.buildSeconds }
             let contractStart = CFAbsoluteTimeGetCurrent()
