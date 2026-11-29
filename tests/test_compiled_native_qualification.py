@@ -251,6 +251,41 @@ def cut_driver_with_copy():
     return reduced, full
 
 
+def mixed_orbits():
+    """Cut half-sphere at the origin (orbit 1) coupled to a mirrored whole sphere (orbit 2)."""
+    pts_a, faces_a = uv_sphere([0.0, 0.0, 0.0])
+    half_a = faces_a[np.all(pts_a[faces_a][:, :, 0] >= 0.0, axis=1)]
+    pts_b, faces_b = uv_sphere([0.15, 0.0, 0.13])
+    params_a = {
+        "surface_completion_factor": 2,
+        "symmetry_role": "fractional_driver",
+        "fractional_symmetry_axes": ["x"],
+    }
+    reduced = build(
+        [("m", np.vstack([pts_a, pts_b]), [(2, half_a, "dA"), (3, faces_b + len(pts_a), "dB")])],
+        [("dA", *driver(**params_a)), ("dB", *driver(physical_driver_orbit_count=2))],
+        symmetry="x",
+    )
+    pts_b1 = pts_b * [-1, 1, 1]
+    faces_b1 = mirror_faces(faces_b)
+    n_a, n_b = len(pts_a), len(pts_b)
+    full = build(
+        [
+            (
+                "m",
+                np.vstack([pts_a, pts_b, pts_b1]),
+                [
+                    (10, faces_a, "dA"),
+                    (11, faces_b + n_a, "dB0"),
+                    (12, faces_b1 + n_a + n_b, "dB1"),
+                ],
+            )
+        ],
+        [("dA", *driver()), ("dB0", *driver()), ("dB1", *driver())],
+    )
+    return reduced, full
+
+
 def coupled_pair():
     a, fa = uv_sphere([0.0, 0.0, 0.0])
     b, fb = uv_sphere([0.0, 0.0, 0.13])
@@ -297,6 +332,8 @@ ALL_REQUESTS = {
     "whole_xy_full": lambda: whole_driver_copies("xy")[1],
     "cut_copy": lambda: cut_driver_with_copy()[0],
     "cut_copy_full": lambda: cut_driver_with_copy()[1],
+    "mixed_orbits": lambda: mixed_orbits()[0],
+    "mixed_orbits_full": lambda: mixed_orbits()[1],
     "pair": coupled_pair,
     "meshes_colliding": lambda: two_meshes(True),
     "meshes_merged": lambda: two_meshes(False),
@@ -404,6 +441,45 @@ def test_cut_driver_with_mirror_copy_matches_explicit_pair(formulation):
     native()
     reduced_request, full_request = cut_driver_with_copy()
     assert_reduced_matches_full(solve(reduced_request, formulation), solve(full_request, formulation))
+
+
+def assert_mixed_network_matches_full(reduced, full, rtol=2e-3):
+    np.testing.assert_allclose(
+        even(reduced, "p"),
+        even(full, "p"),
+        rtol=rtol,
+        atol=1e-6 * np.abs(even(full, "p")).max(),
+    )
+    for key in ("u", "i"):
+        red_even = even(reduced, key)
+        full_even = even(full, key)
+        np.testing.assert_allclose(red_even[:, 0], full_even[:, 0], rtol=rtol)
+        np.testing.assert_allclose(red_even[:, 1], full_even[:, 1], rtol=rtol)
+        np.testing.assert_allclose(red_even[:, 1], full_even[:, 2], rtol=rtol)
+
+
+@pytest.mark.slow
+def test_mixed_orbits_weighted_impedance_and_coupled_network(formulation):
+    native()
+    reduced_request, full_request = mixed_orbits()
+    reduced = solve(reduced_request, formulation)
+    full = solve(full_request, formulation)
+    z_red = reduced.quantities["z"]
+    z_full = full.quantities["z"]
+    assert z_red.metadata["component_ids"] == ["dA", "dB"]
+    assert z_red.metadata["row_weights"] == [1.0, 2.0]
+    assert z_full.metadata["component_ids"] == ["dA", "dB0", "dB1"]
+    weights = np.array(z_red.metadata["row_weights"], dtype=float)
+    group = np.array([[1.0, 0.0, 0.0], [0.0, 1.0, 1.0]])
+    for f in range(len(FREQUENCIES)):
+        zr = z_red.values[f]
+        w = np.diag(weights) @ zr
+        g = group @ z_full.values[f] @ group.T
+        np.testing.assert_allclose(w, g, rtol=0.0, atol=2e-3 * np.abs(g).max())
+        assert z_red.metadata["reciprocity_max_rel"][f] < 2e-2
+        assert z_red.metadata["passivity_min_eig"][f] > -1e-3 * np.abs(w).max()
+        np.testing.assert_allclose(zr[0, 1] / zr[1, 0], 2.0, rtol=0.05)
+    assert_mixed_network_matches_full(reduced, full)
 
 
 @pytest.mark.slow
