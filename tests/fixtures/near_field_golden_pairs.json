@@ -8929,7 +8929,7 @@
     "reference_difference": 4.253857405186549e-11,
     "rule_agreement": 3.800818851451787e-8
    },
-   "exceeds_tier_gate": true,
+   "exceeds_tier_gate": false,
    "id": "edge-skew-45",
    "image": false,
    "kind": "edge_adjacent",
@@ -9143,14 +9143,14 @@
     1,
     2
    ],
-   "production_static_difference": 0.0004081577234766692,
+   "production_static_difference": 1.1232476204245554e-9,
    "reference": {
     "converged": true,
     "floor_limited": 10,
     "panels": 371,
     "seconds": 0.07
    },
-   "rule_order": 12,
+   "rule_order": 0,
    "test": [
     [
      0.0,
@@ -9173,7 +9173,7 @@
     0.0,
     1.0
    ],
-   "tier": 2,
+   "tier": 1,
    "transform_signs": [
     1,
     1,
@@ -9762,7 +9762,7 @@
     "reference_difference": 2.886612045810559e-10,
     "rule_agreement": 8.70362477807922e-9
    },
-   "exceeds_tier_gate": true,
+   "exceeds_tier_gate": false,
    "id": "edge-skew-90",
    "image": false,
    "kind": "edge_adjacent",
@@ -9976,14 +9976,14 @@
     1,
     2
    ],
-   "production_static_difference": 0.00011160435920043693,
+   "production_static_difference": 1.906093887664946e-9,
    "reference": {
     "converged": true,
     "floor_limited": 15,
     "panels": 376,
     "seconds": 0.109
    },
-   "rule_order": 12,
+   "rule_order": 0,
    "test": [
     [
      0.0,
@@ -10006,7 +10006,7 @@
     0.0,
     1.0
    ],
-   "tier": 2,
+   "tier": 1,
    "transform_signs": [
     1,
     1,
@@ -13927,7 +13927,7 @@
     "reference_difference": 2.7912364750722907e-10,
     "rule_agreement": 8.70362486710666e-9
    },
-   "exceeds_tier_gate": true,
+   "exceeds_tier_gate": false,
    "id": "edge-skew-270",
    "image": false,
    "kind": "edge_adjacent",
@@ -14141,14 +14141,14 @@
     1,
     2
    ],
-   "production_static_difference": 0.00011160436823527574,
+   "production_static_difference": 1.915177126631349e-9,
    "reference": {
     "converged": true,
     "floor_limited": 15,
     "panels": 376,
     "seconds": 0.292
    },
-   "rule_order": 12,
+   "rule_order": 0,
    "test": [
     [
      0.0,
@@ -14171,7 +14171,7 @@
     0.0,
     1.0
    ],
-   "tier": 2,
+   "tier": 1,
    "transform_signs": [
     1,
     1,
@@ -14760,7 +14760,7 @@
     "reference_difference": 2.7782594361150163e-8,
     "rule_agreement": 3.247274213230257e-7
    },
-   "exceeds_tier_gate": true,
+   "exceeds_tier_gate": false,
    "id": "edge-skew-330",
    "image": false,
    "kind": "edge_adjacent",
@@ -14974,14 +14974,14 @@
     1,
     2
    ],
-   "production_static_difference": 0.00588470492377641,
+   "production_static_difference": 1.1736860063783397e-9,
    "reference": {
     "converged": true,
     "floor_limited": 10,
     "panels": 404,
     "seconds": 0.301
    },
-   "rule_order": 12,
+   "rule_order": 0,
    "test": [
     [
      0.0,
@@ -15004,7 +15004,7 @@
     0.0,
     1.0
    ],
-   "tier": 2,
+   "tier": 1,
    "transform_signs": [
     1,
     1,
@@ -18363,7 +18363,7 @@
     "reference_difference": 2.4862520637581646e-8,
     "rule_agreement": 1.9576149398466164e-6
    },
-   "exceeds_tier_gate": true,
+   "exceeds_tier_gate": false,
    "id": "vertex-5",
    "image": false,
    "kind": "vertex_adjacent",
@@ -18577,14 +18577,14 @@
     1,
     0
    ],
-   "production_static_difference": 0.0010256938976992854,
+   "production_static_difference": 3.0166109478276395e-9,
    "reference": {
     "converged": true,
     "floor_limited": 0,
     "panels": 27,
     "seconds": 0.005
    },
-   "rule_order": 12,
+   "rule_order": 0,
    "test": [
     [
      0.0,
@@ -18607,7 +18607,7 @@
     0.0,
     1.0
    ],
-   "tier": 2,
+   "tier": 1,
    "transform_signs": [
     1,
     1,
@@ -19754,7 +19754,7 @@
     "reference_difference": 0.09465332959108574,
     "rule_agreement": 0.18203991451049076
    },
-   "exceeds_tier_gate": true,
+   "exceeds_tier_gate": false,
    "id": "vertex-13",
    "image": false,
    "kind": "vertex_adjacent",
@@ -19968,14 +19968,14 @@
     1,
     0
    ],
-   "production_static_difference": 0.25454211430762497,
+   "production_static_difference": 9.206464069555384e-8,
    "reference": {
     "converged": true,
     "floor_limited": 5,
     "panels": 741,
     "seconds": 0.348
    },
-   "rule_order": 12,
+   "rule_order": 0,
    "test": [
     [
      0.0,
@@ -19998,7 +19998,7 @@
     0.0,
     1.0
    ],
-   "tier": 2,
+   "tier": 1,
    "transform_signs": [
     1,
     1,
@@ -21420,7 +21420,7 @@
     "reference_difference": 3.468510362992805e-8,
     "rule_agreement": 2.634706598147905e-6
    },
-   "exceeds_tier_gate": true,
+   "exceeds_tier_gate": false,
    "id": "vertex-22",
    "image": false,
    "kind": "vertex_adjacent",
@@ -21634,14 +21634,14 @@
     1,
     0
    ],
-   "production_static_difference": 0.0008674302663654903,
+   "production_static_difference": 2.481092655914724e-9,
    "reference": {
     "converged": true,
     "floor_limited": 0,
     "panels": 30,
     "seconds": 0.008
    },
-   "rule_order": 12,
+   "rule_order": 0,
    "test": [
     [
      0.0,
@@ -21664,7 +21664,7 @@
     0.0,
     1.0
    ],
-   "tier": 2,
+   "tier": 1,
    "transform_signs": [
     1,
     1,
@@ -26691,7 +26691,7 @@
     "reference_difference": 1.1665163024818883e-6,
     "rule_agreement": 2.235635812157398e-5
    },
-   "exceeds_tier_gate": true,
+   "exceeds_tier_gate": false,
    "id": "vertex-49",
    "image": false,
    "kind": "vertex_adjacent",
@@ -26905,14 +26905,14 @@
     1,
     0
    ],
-   "production_static_difference": 0.002576808547999726,
+   "production_static_difference": 2.2990965998906465e-9,
    "reference": {
     "converged": true,
     "floor_limited": 0,
     "panels": 35,
     "seconds": 0.003
    },
-   "rule_order": 12,
+   "rule_order": 0,
    "test": [
     [
      0.0,
@@ -26935,7 +26935,7 @@
     0.0,
     1.0
    ],
-   "tier": 2,
+   "tier": 1,
    "transform_signs": [
     1,
     1,
@@ -29186,7 +29186,7 @@
     "reference_difference": 8.012881552329214e-8,
     "rule_agreement": 1.5051093455739331e-6
    },
-   "exceeds_tier_gate": true,
+   "exceeds_tier_gate": false,
    "id": "vertex-61",
    "image": false,
    "kind": "vertex_adjacent",
@@ -29400,14 +29400,14 @@
     1,
     0
    ],
-   "production_static_difference": 0.0010763978619004928,
+   "production_static_difference": 1.2889155529722096e-9,
    "reference": {
     "converged": true,
     "floor_limited": 0,
     "panels": 52,
     "seconds": 0.005
    },
-   "rule_order": 12,
+   "rule_order": 0,
    "test": [
     [
      0.0,
@@ -29430,7 +29430,7 @@
     0.0,
     1.0
    ],
-   "tier": 2,
+   "tier": 1,
    "transform_signs": [
     1,
     1,
@@ -29742,7 +29742,7 @@
     "reference_difference": 0.19370699884507186,
     "rule_agreement": 0.1515166933020485
    },
-   "exceeds_tier_gate": true,
+   "exceeds_tier_gate": false,
    "id": "vertex-65",
    "image": false,
    "kind": "vertex_adjacent",
@@ -29956,14 +29956,14 @@
     1,
     0
    ],
-   "production_static_difference": 0.9072144726704164,
+   "production_static_difference": 2.3770726588934458e-8,
    "reference": {
     "converged": true,
     "floor_limited": 1,
     "panels": 801,
     "seconds": 0.285
    },
-   "rule_order": 12,
+   "rule_order": 0,
    "test": [
     [
      0.0,
@@ -29986,7 +29986,7 @@
     0.0,
     1.0
    ],
-   "tier": 2,
+   "tier": 1,
    "transform_signs": [
     1,
     1,
@@ -31410,7 +31410,7 @@
     "reference_difference": 0.014804415743818794,
     "rule_agreement": 0.07346340743227461
    },
-   "exceeds_tier_gate": true,
+   "exceeds_tier_gate": false,
    "id": "vertex-74",
    "image": false,
    "kind": "vertex_adjacent",
@@ -31624,14 +31624,14 @@
     1,
     0
    ],
-   "production_static_difference": 0.02463907998631586,
+   "production_static_difference": 5.0541181965618206e-8,
    "reference": {
     "converged": true,
     "floor_limited": 7,
     "panels": 733,
     "seconds": 0.246
    },
-   "rule_order": 12,
+   "rule_order": 0,
    "test": [
     [
      0.0,
@@ -31654,7 +31654,7 @@
     0.0,
     1.0
    ],
-   "tier": 2,
+   "tier": 1,
    "transform_signs": [
     1,
     1,
@@ -53029,14 +53029,14 @@
     1,
     2
    ],
-   "production_static_difference": 7.414700203822223e-8,
+   "production_static_difference": 2.0660615975737183e-9,
    "reference": {
     "converged": true,
     "floor_limited": 1,
     "panels": 351,
     "seconds": 0.133
    },
-   "rule_order": 12,
+   "rule_order": 0,
    "test": [
     [
      0.0,
@@ -53059,7 +53059,7 @@
     0.0,
     -0.17364817766693033
    ],
-   "tier": 2,
+   "tier": 1,
    "transform_signs": [
     -1,
     1,
