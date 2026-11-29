@@ -131,6 +131,21 @@ def test_thin_fold_mirror_images_use_exact_inner_integrals(tmp_path):
     _assert_rebuilt_blocks_match(report)
 
 
+def test_fin_folded_at_15_degrees_is_tier1(tmp_path):
+    """Two equilateral faces on one edge, opening 15 degrees: closeness 0.22
+    (the band), but the fold test of the near-field spec sends them to tier 1."""
+    _require_native()
+    h, angle = np.sqrt(0.75), np.radians(15.0)
+    vertices = np.array([[0, 0, 0], [1, 0, 0], [0.5, h, 0],
+                         [0.5, h*np.cos(angle), h*np.sin(angle)]], float)
+    buffers = _geometry_buffers_from_mesh(vertices.T, np.array([[0, 1, 2], [1, 0, 3]]),
+                                          np.ones(2, np.int32))
+    report = _check(tmp_path, buffers, [0.5, 1.0, 1.5, 2.0])
+    band, = report["bands"]
+    assert band["tier1_units"] == 2, band
+    _assert_rebuilt_blocks_match(report)
+
+
 @pytest.mark.parametrize("symmetry_plane", [None, "yz"])
 def test_wide_sweep_splits_into_real_and_complex_bands(tmp_path, symmetry_plane):
     _require_native()
