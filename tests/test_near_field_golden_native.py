@@ -14,10 +14,11 @@ outer rule, other touching pairs with Metal-BEM's own Duffy rules. Gates are the
 - tier 1: 1e-6 on both; band: 1e-4 on both, and 1e-8 for the separated band
   pairs, whose inner integrals are exact too (measured: below 1e-10).
 
-Metal-BEM's band rules are not the spec's (it keeps its own Duffy orders by
-closeness for touching pairs). ``METAL_BAND_MISSES`` names the band
-records those rules miss by more than the band gate; they must keep missing
-it, so the list stays exact when the rules change.
+Metal-BEM's tier 1 is the spec's, fold test included (section 3); its band
+rules are not (it keeps its own Duffy orders by closeness for touching
+pairs). ``METAL_BAND_MISSES`` names the band records those rules miss by more
+than the band gate; they must keep missing it, so the list stays exact when
+the rules change.
 """
 from __future__ import annotations
 
@@ -38,13 +39,11 @@ EXACT_INNER_GATE = 1e-8
 K_DMAX = (0.05, 0.3, 1.0)
 
 # Band pairs on Metal-BEM's own Duffy rules (orders 10 for closeness 0.15 to
-# 0.3) that miss 1e-4: the spec's known gaps (folds, skewed contacts) and
-# five more contacts of closeness 0.15 to 0.2 (measured 27 Nov 2026).
+# 0.3) that miss 1e-4: contacts of closeness 0.15 to 0.2 that do not fold
+# (measured 27 Nov 2026; the folds of the spec's fold test are tier 1).
 METAL_BAND_MISSES = {
-    "coincident-apex-mid-8", "edge-skew-45", "edge-skew-90", "edge-skew-120",
-    "edge-skew-160", "edge-skew-200", "edge-skew-270", "edge-skew-330",
-    "vertex-5", "vertex-13", "vertex-22", "vertex-49", "vertex-61", "vertex-65",
-    "vertex-74", "image-vertex-10",
+    "coincident-apex-mid-8", "edge-skew-120", "edge-skew-160", "edge-skew-200",
+    "image-vertex-10",
 }
 
 

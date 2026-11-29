@@ -97,8 +97,9 @@ in the near-field set P are exact instead (below).
   give in closed form at any test point ([near-field spec](near-field-moments.md)
   §4). A real band's moment pass uses them, for every term, in place of the
   inner quadrature of every tier-1 unit (no shared vertex and a separation
-  below 0.1 of the larger face diameter, or touching with closeness below
-  0.15: the spec's tier 1) and of every other separated unit of the spec's
+  below 0.1 of the larger face diameter, touching with closeness below
+  0.15, or a touching band pair that folds by the spec's fold test,
+  `bmFolds`: the spec's tier 1) and of every other separated unit of the spec's
   set P (separation below 0.5 of the larger diameter), under the same
   adaptive outer rule. Tier-1 units take an outer tolerance of 1e-7 and a
   contact floor of 1e-6 of the smaller face height (the spec's tier-1 gate is

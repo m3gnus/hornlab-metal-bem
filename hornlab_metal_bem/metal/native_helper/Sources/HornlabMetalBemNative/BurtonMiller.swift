@@ -733,10 +733,17 @@ private func bmPolarSource(
 // and contact floor (BMQuadratureSettings.statics, bmStaticFloor).
 
 // Tier 1 (docs/near-field-moments.md, section 3): faces sharing no vertex
-// closer than this fraction of the larger face diameter, and touching pairs
-// whose closeness (bmCloseness) is below the second value.
+// closer than this fraction of the larger face diameter, touching pairs
+// whose closeness (bmCloseness) is below the second value, and touching
+// pairs of the spec's band (closeness below bmBandCloseness) that fold
+// (bmFolds).
 private let bmStaticSeparation = 0.1
 private let bmStaticCloseness = 0.15
+private let bmBandCloseness = 0.3
+// Fold test of an edge contact: a right angle is a cosine within this of
+// zero, and a right-angle contact folds below this closeness.
+private let bmRightAngleTolerance = 1.0e-3
+private let bmRightAngleSkew = 0.2
 // Contact floor of the outer grading for tier-1 units, as a fraction of the
 // smaller face height. The spec requires 1e-6 or less: 1e-4 leaves up to
 // 3e-6 on a vertex contact folded over a sliver.
@@ -1194,15 +1201,53 @@ private func bmCloseness(_ a: BMFace, _ b: BMFace, shared: [(Int, Int)]) -> Doub
     return closeness
 }
 
+// The fold test (docs/near-field-moments.md, section 3). Closeness sees
+// vertices only, so a touching pair can pass it while the faces' interiors
+// fold onto each other (a fin) or a skewed contact meets at a right angle;
+// no fixed Duffy order resolves those.
+// - Vertex contact: either face's far edge (opposite the shared vertex)
+//   within bmStaticCloseness of the other face, over the larger diameter.
+// - Edge contact: the half-planes about the shared edge (from each face's
+//   free vertex, perpendicular to the edge) open below a right angle, or at
+//   one with closeness below bmRightAngleSkew.
+private func bmFolds(_ a: BMFace, _ b: BMFace, shared: [(Int, Int)],
+                     closeness: Double) -> Bool {
+    if shared.count == 1 {
+        let i = shared[0].0, j = shared[0].1
+        let scale = max(a.diameter, b.diameter)
+        let fold = min(
+            bmSegmentTriangleDistance(a.vertex((i+1)%3), a.vertex((i+2)%3), b.v0, b.v1, b.v2),
+            bmSegmentTriangleDistance(b.vertex((j+1)%3), b.vertex((j+2)%3), a.v0, a.v1, a.v2))
+        return fold/scale < bmStaticCloseness
+    }
+    if shared.count == 2 {
+        let origin = a.vertex(shared[0].0)
+        let edge = a.vertex(shared[1].0)-origin
+        let edgeUnit = edge/norm3(edge)
+        let freeA = a.vertex(3-shared[0].0-shared[1].0)-origin
+        let freeB = b.vertex(3-shared[0].1-shared[1].1)-origin
+        let pa = freeA-dot3(freeA, edgeUnit)*edgeUnit
+        let pb = freeB-dot3(freeB, edgeUnit)*edgeUnit
+        let opening = min(max(dot3(pa, pb)/(norm3(pa)*norm3(pb)), -1), 1)
+        return opening > bmRightAngleTolerance
+            || (opening > -bmRightAngleTolerance && closeness < bmRightAngleSkew)
+    }
+    return false
+}
+
 // The Duffy order for a singular pair, or 0 for the adaptive path (also when
 // the vertices shared by index do not coincide exactly, e.g. a seam vertex a
 // little off the symmetry plane), and whether it is tier 1 (closeness below
-// bmStaticCloseness, or no exactly shared vertex).
+// bmStaticCloseness, a band pair that folds, or no exactly shared vertex).
+// The fold test moves pairs to tier 1 only; the Duffy order (a direct
+// assembly, a complex band) stays the closeness order.
 private func bmSingularClass(_ a: BMFace, _ b: BMFace) -> (order: Int, tier1: Bool) {
     let shared = bmSharedVertices(a, b)
     if shared.isEmpty { return (0, true) }
     let closeness = bmCloseness(a, b, shared: shared)
-    return (bmDuffyOrder(closeness: closeness) ?? 0, closeness < bmStaticCloseness)
+    let tier1 = closeness < bmStaticCloseness
+        || (closeness < bmBandCloseness && bmFolds(a, b, shared: shared, closeness: closeness))
+    return (bmDuffyOrder(closeness: closeness) ?? 0, tier1)
 }
 // Grading towards a contact stops at this fraction of the smaller face
 // height (see BMPairGeometry.floor).
@@ -1324,7 +1369,7 @@ final class BurtonMillerGeometryCache {
     let singularPairs: [DuffyPair]
     let singularSlots: [Int]
     let singularOrders: [Int]
-    // Tier 1 (bmStaticSeparation, bmStaticCloseness): a real band's moment
+    // Tier 1 (bmStaticSeparation, bmStaticCloseness, bmFolds): a real band's moment
     // pass integrates these units with exact static inner integrals.
     let unitTier1: [Bool]
     let tier1Units: Int
