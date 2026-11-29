@@ -475,10 +475,12 @@ def test_mixed_orbits_weighted_impedance_and_coupled_network(formulation):
         zr = z_red.values[f]
         w = np.diag(weights) @ zr
         g = group @ z_full.values[f] @ group.T
-        np.testing.assert_allclose(w, g, rtol=0.0, atol=2e-3 * np.abs(g).max())
-        assert z_red.metadata["reciprocity_max_rel"][f] < 2e-2
+        # Per entry: the cross-orbit entries are about 1 % of the self terms.
+        np.testing.assert_allclose(w, g, rtol=1e-3, atol=1e-9 * np.abs(g).max())
+        assert z_red.metadata["reciprocity_max_rel"][f] < 1e-4
+        assert abs(w[0, 1] - w[1, 0]) < 1e-3 * abs(w[0, 1])
         assert z_red.metadata["passivity_min_eig"][f] > -1e-3 * np.abs(w).max()
-        np.testing.assert_allclose(zr[0, 1] / zr[1, 0], 2.0, rtol=0.05)
+        np.testing.assert_allclose(zr[0, 1] / zr[1, 0], 2.0, rtol=1e-3)
     assert_mixed_network_matches_full(reduced, full)
 
 
