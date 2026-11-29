@@ -161,3 +161,44 @@ def test_pairs_beyond_the_set_keep_their_quadrature(tmp_path):
     result = burton_miller_pair_moments(pairs, terms=4, work_dir=tmp_path)
     paths = [(round(entry["separation"], 3), entry["path"]) for entry in result["pairs"]]
     assert paths == [(0.088, "exact_static"), (0.477, "exact_inner"), (0.513, "adaptive")], paths
+
+
+def _orders(tri):
+    """The face's vertices in all three cyclic orders, forwards and reversed."""
+    return [[tri[(i + s * j) % 3] for j in range(3)] for i in range(3) for s in (1, -1)]
+
+
+def test_band_contacts_classify_alike_in_every_vertex_order(tmp_path):
+    """The fixture's touching pairs all share vertex 0 or edge (0, 1); each
+    band contact (closeness 0.15 to 0.3: the fold test's range) keeps its tier
+    and closeness with the shared vertices at every index, either edge
+    direction and test and trial swapped."""
+    require_fresh_native_helper()
+    golden = json.loads(GOLDEN.read_text())
+    band = [r for r in golden["pairs"]
+            if r["kind"] in ("vertex_adjacent", "edge_adjacent") and 0.15 <= r["measure"] < 0.3]
+    assert len(band) >= 27 and {r["tier"] for r in band} == {1, 2}
+    pairs, expected = [], []
+    for r in band:
+        for (test, nt), (trial, ns) in ((("test", "test_normal"), ("trial", "trial_normal")),
+                                        (("trial", "trial_normal"), ("test", "test_normal"))):
+            for a in _orders(r[test]):
+                for b in _orders(r[trial]):
+                    pairs.append({"test": a, "trial": b, "test_normal": r[nt],
+                                  "trial_normal": r[ns], "order_k": 1.0 / _diameter(r)})
+                    expected.append(r)
+    result = burton_miller_pair_moments(pairs, terms=1, work_dir=tmp_path)
+    for r, entry in zip(expected, result["pairs"]):
+        assert entry["tier1"] == (r["tier"] == 1), r["id"]
+        assert entry["closeness"] == pytest.approx(r["measure"], rel=1e-9), r["id"]
+
+
+def test_right_angle_contacts_fold_only_below_closeness_0_2(tmp_path):
+    """Two faces opening at exactly a right angle about the edge (0,0,0)-(1,0,0),
+    free vertices at height h: closeness h, tier 1 only below 0.2."""
+    require_fresh_native_helper()
+    pairs = [{"test": [[0, 0, 0], [1, 0, 0], [0.5, h, 0]], "trial": [[1, 0, 0], [0, 0, 0], [0.5, 0, h]],
+              "test_normal": [0.0, 0.0, 1.0], "trial_normal": [0.0, 1.0, 0.0], "order_k": 1.0}
+             for h in (0.19, 0.21)]
+    result = burton_miller_pair_moments(pairs, terms=1, work_dir=tmp_path)
+    assert [(round(e["closeness"], 6), e["tier1"]) for e in result["pairs"]] == [(0.19, True), (0.21, False)]
