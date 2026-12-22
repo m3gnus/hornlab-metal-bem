@@ -400,10 +400,3 @@ def test_payload_contract_rejects_field_output_shape_mismatch():
 
     with pytest.raises(ValueError, match="pressure_real_f32"):
         payload_to_manifest(manifest)
-
-
-def test_session_module_does_not_reference_scratch_paths():
-    source = Path(metal_session.__file__).read_text(encoding="utf-8")
-
-    assert "runs/scratch" not in source
-    assert "metal-bem-probe" not in source

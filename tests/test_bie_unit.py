@@ -62,6 +62,7 @@ class TestAirDensityInNeumann:
             velocity_sources={2: 1.0},
             air_density=custom_rho,
         )
+        assert config.air_density == custom_rho
 
         coeffs = _build_driver_neumann_coeffs(
             dp0_space,

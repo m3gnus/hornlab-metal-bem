@@ -91,38 +91,26 @@ def test_solve_config_preserves_main_positional_field_order():
     )
 
 
-def test_observation_config_custom_points_defaults_none():
-    cfg = ObservationConfig()
-    assert cfg.custom_points is None
-
-
-def test_solve_config_frame_override_defaults_none():
-    cfg = SolveConfig()
-    assert cfg.frame_override is None
-
-
 def test_solve_config_air_density_default():
     cfg = SolveConfig()
     assert cfg.air_density == 1.2041
 
 
-def test_solve_config_air_density_custom():
-    cfg = SolveConfig(air_density=1.18)
-    assert cfg.air_density == 1.18
-
-
-def test_solve_config_progress_callback_defaults_none():
+def test_solve_config_optional_inputs_and_hooks_default_to_none():
+    assert ObservationConfig().custom_points is None
     cfg = SolveConfig()
+    assert cfg.frame_override is None
     assert cfg.progress_callback is None
-
-
-def test_solve_config_on_frequency_result_defaults_none():
-    cfg = SolveConfig()
     assert cfg.on_frequency_result is None
+    assert cfg.source_velocity_profiles is None
+    assert cfg.impedance_source_callback is None
 
 
 def test_solve_config_default_native_metal_controls():
+    from hornlab_metal_bem.config import SourceMotion
+
     cfg = SolveConfig()
+    assert cfg.source_motion == SourceMotion.NORMAL
     assert cfg.formulation == BIEFormulation.STANDARD
     assert cfg.complex_k_shift == 0.005
     assert cfg.impedance_sources == {}
@@ -130,6 +118,8 @@ def test_solve_config_default_native_metal_controls():
     assert cfg.native_check_open_edges is True
     assert cfg.metal_native_assembly_mode == "corrected"
     assert cfg.return_surface_pressure is False
+    assert cfg.return_surface_traces is False
+    assert cfg.dense_solve_dtype == "float32"
     assert cfg.metal_native_threads_per_group is None
     assert cfg.metal_native_matrix_threads_per_group is None
     assert cfg.metal_native_rhs_threads_per_group is None
@@ -137,6 +127,21 @@ def test_solve_config_default_native_metal_controls():
     assert cfg.metal_native_field_threads_per_group is None
     assert cfg.dense_solve_rcond_warning_threshold == 1e-6
     assert cfg.mesh_elements_per_wavelength_min == 6.0
+
+
+def test_solve_config_keeps_explicit_native_metal_controls():
+    cfg = SolveConfig(
+        native_check_open_edges=False,
+        aperture_tag=11,
+        return_surface_pressure=True,
+        return_surface_traces=True,
+        metal_native_threads_per_group=64,
+    )
+    assert cfg.native_check_open_edges is False
+    assert cfg.aperture_tag == 11
+    assert cfg.return_surface_pressure is True
+    assert cfg.return_surface_traces is True
+    assert cfg.metal_native_threads_per_group == 64
 
 
 def test_solve_config_rejects_unknown_frequency_spacing():
@@ -149,12 +154,6 @@ def test_solve_config_rejects_unknown_velocity_mode():
         SolveConfig(velocity_mode="force")  # type: ignore[arg-type]
 
 
-def test_solve_config_source_motion_defaults_normal():
-    from hornlab_metal_bem.config import SourceMotion
-
-    assert SolveConfig().source_motion == SourceMotion.NORMAL
-
-
 def test_solve_config_accepts_axial_source_motion():
     from hornlab_metal_bem.config import SourceMotion
 
@@ -165,10 +164,6 @@ def test_solve_config_accepts_axial_source_motion():
 def test_solve_config_rejects_unknown_source_motion():
     with pytest.raises(ValueError, match="source_motion"):
         SolveConfig(source_motion="radial")  # type: ignore[arg-type]
-
-
-def test_solve_config_source_velocity_profiles_default_none():
-    assert SolveConfig().source_velocity_profiles is None
 
 
 def test_solve_config_accepts_source_velocity_profiles():
@@ -241,10 +236,6 @@ def test_solve_config_accepts_experimental_complex_k_and_robin():
     assert cfg.complex_k_shift == 0.01
     assert cfg.impedance_sources[8] == 0.05 + 0.01j
     assert cfg.impedance_sources[9] == 0.02 + 0.0j
-
-
-def test_solve_config_impedance_source_callback_defaults_none():
-    assert SolveConfig().impedance_source_callback is None
 
 
 @pytest.mark.parametrize(
@@ -418,10 +409,6 @@ def test_solve_config_accepts_native_symmetry_planes():
     assert SolveConfig(native_symmetry_plane="yz+xz").native_symmetry_plane == "yz+xz"
 
 
-def test_solve_config_accepts_native_check_open_edges_override():
-    assert SolveConfig(native_check_open_edges=False).native_check_open_edges is False
-
-
 @pytest.mark.parametrize(
     ("kwargs", "match"),
     [
@@ -498,10 +485,6 @@ def test_solve_config_mesh_loading_options_default_off():
     assert cfg.aperture_tag is None
 
 
-def test_solve_config_accepts_native_infinite_baffle_aperture_tag():
-    assert SolveConfig(aperture_tag=11).aperture_tag == 11
-
-
 @pytest.mark.parametrize("bad_tag", [0, -1, True, 1.5, "11"])
 def test_solve_config_rejects_invalid_native_infinite_baffle_aperture_tag(bad_tag):
     with pytest.raises(ValueError, match="aperture_tag"):
@@ -529,23 +512,6 @@ def test_solve_config_accepts_metal_native_assembly_modes():
         SolveConfig(metal_native_assembly_mode="parity")
         .metal_native_assembly_mode
         == "parity"
-    )
-
-
-def test_solve_config_accepts_surface_pressure_output_flag():
-    assert SolveConfig(return_surface_pressure=True).return_surface_pressure is True
-
-
-def test_solve_config_accepts_surface_trace_output_flag():
-    assert SolveConfig().return_surface_traces is False
-    assert SolveConfig(return_surface_traces=True).return_surface_traces is True
-
-
-def test_solve_config_accepts_native_threadgroup_override():
-    assert (
-        SolveConfig(metal_native_threads_per_group=64)
-        .metal_native_threads_per_group
-        == 64
     )
 
 
@@ -682,10 +648,6 @@ def test_solve_config_callbacks_accept_callables():
     cfg.progress_callback(0, 5, 1000.0)
     assert calls == [("progress", 0)]
     assert cfg.on_frequency_result(0, 1000.0, {}) is True
-
-
-def test_solve_config_dense_solve_dtype_defaults_float32():
-    assert SolveConfig().dense_solve_dtype == "float32"
 
 
 def test_solve_config_dense_solve_dtype_rejects_unknown():

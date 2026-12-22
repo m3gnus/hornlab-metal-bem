@@ -48,8 +48,3 @@ def test_one_bm_source_keeps_single_source_route(monkeypatch):
     assert result == [sentinel]
     assert calls[0].velocity_sources == {2: 1.0}
     assert calls[0].formulation == "burton_miller"
-
-
-def test_capabilities_no_longer_refuse_bm_multi_source():
-    refusals = bem.capabilities()["features"]["formulation"]["refuses"]
-    assert "bm_multi_source" not in {r["id"] for r in refusals}

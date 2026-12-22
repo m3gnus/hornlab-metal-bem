@@ -55,10 +55,6 @@ def test_default_matches_the_shipped_constant():
     assert SolveConfig().speed_of_sound == SPEED_OF_SOUND == 343.0
 
 
-def test_custom_value_is_stored():
-    assert SolveConfig(speed_of_sound=C_ABEC).speed_of_sound == C_ABEC
-
-
 @pytest.mark.parametrize("bad", [0.0, -1.0, float("nan"), float("inf")])
 def test_non_physical_values_are_rejected(bad):
     with pytest.raises(ValueError, match="speed_of_sound"):
@@ -68,7 +64,9 @@ def test_non_physical_values_are_rejected(bad):
 def test_native_k_values_use_the_configured_speed():
     frequencies = np.array([500.0, 5000.0])
     k_default, _ = _k_values_for_native(frequencies, _config())
-    k_abec, _ = _k_values_for_native(frequencies, _config(C_ABEC))
+    custom = _config(C_ABEC)
+    assert custom.speed_of_sound == C_ABEC
+    k_abec, _ = _k_values_for_native(frequencies, custom)
     np.testing.assert_allclose(
         k_abec.astype(np.float64) / k_default.astype(np.float64),
         SPEED_OF_SOUND / C_ABEC,
