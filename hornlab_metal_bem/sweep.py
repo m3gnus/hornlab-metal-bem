@@ -355,7 +355,6 @@ def _build_neumann_rows(
     frequencies: NDArray[np.float64],
     config: SolveConfig,
     impedance_sources: list[dict[int, complex]] | dict[int, complex],
-    axial_face_scale: NDArray[np.float64] | None = None,
     source_face_scale: NDArray | None = None,
 ) -> NDArray[np.complex64]:
     """Stack per-frequency Neumann RHS rows.
@@ -368,16 +367,10 @@ def _build_neumann_rows(
     Robin tags the solver applies.
 
     ``source_face_scale`` is the frequency-independent per-face source profile
-    multiplier. ``axial_face_scale`` is kept as a back-compat alias for the
-    original piston projection. ``None`` keeps the uniform-normal BC. The scale
-    is geometry-only, so the caller builds it once and reuses it for every
+    multiplier. ``None`` keeps the uniform-normal BC. The scale is
+    geometry-only, so the caller builds it once and reuses it for every
     frequency row here.
     """
-    if source_face_scale is not None:
-        if axial_face_scale is not None:
-            raise ValueError("pass only one of source_face_scale or axial_face_scale")
-        axial_face_scale = source_face_scale
-
     per_case_list = isinstance(impedance_sources, list)
     resolved_velocity_sources = None
     if config.velocity_source_callback is None:
@@ -405,7 +398,7 @@ def _build_neumann_rows(
                 config,
                 np.complex64,
                 impedance_tags=impedance_tags,
-                source_face_scale=axial_face_scale,
+                source_face_scale=source_face_scale,
                 face_indices_by_tag=face_indices_by_tag,
                 resolved_velocity_sources=resolved_velocity_sources,
             )

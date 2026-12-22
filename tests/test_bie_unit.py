@@ -480,7 +480,7 @@ class TestComputeSurfacePressureAvg:
 
 
 # ---------------------------------------------------------------------------
-# Axial (rigid-piston) source motion: _build_axial_face_scale
+# Axial (rigid-piston) source motion: _build_source_face_scale
 # ---------------------------------------------------------------------------
 
 
@@ -869,7 +869,7 @@ class TestAxialNeumannCoeffs:
 
         coeffs = _build_driver_neumann_coeffs(
             dp0_space, tags, omega, config, np.complex64,
-            axial_face_scale=scale,
+            source_face_scale=scale,
         )
 
         base = 1j * config.air_density * omega
@@ -893,7 +893,7 @@ class TestAxialNeumannCoeffs:
         )
         axial = _build_driver_neumann_coeffs(
             dp0_space, tags, omega, config, np.complex128,
-            axial_face_scale=np.ones(3, dtype=np.float64),
+            source_face_scale=np.ones(3, dtype=np.float64),
         )
         np.testing.assert_allclose(axial, normal, rtol=1e-12)
 
@@ -954,7 +954,7 @@ class TestAxialNeumannCoeffs:
 
         coeffs = _build_driver_neumann_coeffs(
             dp0_space, tags, omega, config, np.complex128,
-            axial_face_scale=scale,
+            source_face_scale=scale,
         )
         expected = -config.air_density * 2.0 * scale
         np.testing.assert_allclose(coeffs, expected, rtol=1e-9)
@@ -975,7 +975,7 @@ class TestAxialNeumannCoeffs:
 
         coeffs = _build_driver_neumann_coeffs(
             dp0_space, tags, 2 * np.pi * 1000.0, config, np.complex64,
-            axial_face_scale=scale,
+            source_face_scale=scale,
         )
         assert coeffs[0] != 0.0  # tag 2 driven
         assert coeffs[1] == 0.0  # tag 5 carried by Robin BC, not velocity
@@ -985,7 +985,7 @@ class TestNeumannRowsAxial:
     """The sweep row-stacker forwards the geometry-only axial scale to every
     frequency's Neumann builder call."""
 
-    def test_axial_face_scale_forwarded_to_every_row(self):
+    def test_source_face_scale_forwarded_to_every_row(self):
         from hornlab_metal_bem.sweep import _build_neumann_rows
 
         dp0_space = SimpleNamespace(global_dof_count=2)
@@ -998,7 +998,7 @@ class TestNeumannRowsAxial:
 
         rows = _build_neumann_rows(
             dp0_space, physical_tags, frequencies, config, {},
-            axial_face_scale=scale,
+            source_face_scale=scale,
         )
 
         assert rows.shape == (len(frequencies), 2)

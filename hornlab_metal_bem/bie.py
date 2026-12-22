@@ -20,82 +20,6 @@ from .config import (
 from .observation import _project_to_symmetry_subspace
 
 
-def _build_axial_face_scale(
-    grid,
-    physical_tags: NDArray[np.int32],
-    source_tags,
-    axis: NDArray[np.float64],
-) -> NDArray[np.float64] | None:
-    """Per-face ``n_hat . axis`` projection for a rigid axial (piston) source.
-
-    ``axis`` is the forward (throat->mouth) unit axis: pass the observation
-    frame's axis, which is already oriented AND, on a symmetry-reduced mesh,
-    projected onto the symmetry subspace so a half/quarter cap is not biased off
-    the true axis. Each source face is scaled by the cosine between its outward
-    normal and that axis -- 1 at the pole, tapering toward the rim. A flat disc
-    (every normal along the axis) gives 1.0 on every face, so an axial source
-    reduces exactly to the uniform-normal BC there. Faces outside the source tags
-    stay 0.0 (never read by the Neumann builder).
-
-    The projection is oriented PER SOURCE TAG so the cap drives outward-positive,
-    matching the sign convention of the uniform-normal BC (which drives every
-    face at +weight along its outward normal). This only flips a globally
-    inverted axis (the frame axis points throat->mouth, which may be opposite the
-    cap's outward normals); it is a single scalar sign per tag, so it does NOT
-    rectify per-face signs -- a future front/back dipole tag keeps its opposite
-    faces opposite.
-
-    Returns ``None`` when no source face is present, so the caller keeps the
-    bit-for-bit uniform-normal path. A degenerate or non-finite axis with source
-    faces present raises ``ValueError`` (never a silent fall back to normal).
-    """
-    axis = np.asarray(axis, dtype=np.float64).reshape(-1)
-    axis_norm = (
-        float(np.linalg.norm(axis)) if axis.shape[0] == 3 else float("nan")
-    )
-    if not np.isfinite(axis_norm) or axis_norm <= 1e-12:
-        if any(
-            np.any(physical_tags == int(t)) for t in source_tags
-        ):
-            raise ValueError(
-                "axial source motion needs a finite, non-zero axis"
-            )
-        return None
-    axis = axis / axis_norm
-
-    vertices = np.asarray(grid.vertices.T, dtype=np.float64)
-    elements = np.asarray(grid.elements.T, dtype=np.int32)
-    n_faces = elements.shape[0]
-
-    p0 = vertices[elements[:, 0]]
-    p1 = vertices[elements[:, 1]]
-    p2 = vertices[elements[:, 2]]
-    # Outward face normals (canonical meshes carry outward winding); the cross
-    # magnitude is twice the triangle area (used to normalize per face and to
-    # area-weight the per-tag orientation vote).
-    raw = np.cross(p1 - p0, p2 - p0)
-    mags = np.linalg.norm(raw, axis=1)
-
-    scale = np.zeros(n_faces, dtype=np.float64)
-    any_source = False
-    for tag in sorted({int(t) for t in source_tags}):
-        idx = np.where(physical_tags == tag)[0]
-        if idx.size == 0:
-            continue
-        tag_mags = mags[idx]
-        safe_mags = np.where(tag_mags > 1e-15, tag_mags, 1.0)
-        unit_normals = raw[idx] / safe_mags[:, None]
-        proj = unit_normals @ axis
-        # Orient this tag outward-positive (area-weighted), matching the normal
-        # BC. Flips the whole tag by one sign; per-face relative signs are kept.
-        if float(np.dot(proj, tag_mags)) < 0.0:
-            proj = -proj
-        scale[idx] = proj
-        any_source = True
-
-    return scale if any_source else None
-
-
 def _normalize_profile_axis(axis: NDArray[np.float64]) -> NDArray[np.float64] | None:
     axis = np.asarray(axis, dtype=np.float64).reshape(-1)
     if axis.shape[0] != 3:
@@ -337,7 +261,6 @@ def _build_driver_neumann_coeffs(
     config: SolveConfig,
     dtype: type,
     impedance_tags: set[int] | None = None,
-    axial_face_scale: NDArray | None = None,
     source_face_scale: NDArray | None = None,
     face_indices_by_tag: dict[int, NDArray[np.intp]] | None = None,
     resolved_velocity_sources: dict[int, object] | None = None,
@@ -355,8 +278,7 @@ def _build_driver_neumann_coeffs(
     the static ``impedance_sources`` plus a single callback evaluation.
 
     ``source_face_scale`` is the general per-face source multiplier from
-    ``_build_source_face_scale``. ``axial_face_scale`` is kept as a back-compat
-    alias for the original rigid-piston projection. When no scale is supplied
+    ``_build_source_face_scale``. When no scale is supplied
     (default / config.source_motion == "normal") every source face gets the same
     normal velocity -- the historical uniform-normal (breathing cap) BC, bit for
     bit unchanged.
@@ -365,11 +287,6 @@ def _build_driver_neumann_coeffs(
     ``resolved_velocity_sources`` so the geometry-only tag lookup and static
     source normalization are reused across every frequency row.
     """
-    if source_face_scale is not None:
-        if axial_face_scale is not None:
-            raise ValueError("pass only one of source_face_scale or axial_face_scale")
-        axial_face_scale = source_face_scale
-
     coeffs = np.zeros(dp0_space.global_dof_count, dtype=dtype)
     air_density = config.air_density
     frequency_hz = float(omega) / (2.0 * np.pi) if omega > 0 else 0.0
@@ -400,7 +317,7 @@ def _build_driver_neumann_coeffs(
             idx = face_indices_by_tag.get(tag)
         if idx is None or idx.size == 0:
             continue
-        if axial_face_scale is None:
+        if source_face_scale is None:
             # Uniform normal velocity (breathing cap). Unchanged historical path.
             v_n = weight
             if config.velocity_mode == VelocityMode.ACCELERATION:
@@ -412,7 +329,7 @@ def _build_driver_neumann_coeffs(
             coeffs[idx] = 1j * air_density * omega * v_n
         else:
             # Rigid axial (piston) motion: v_n(face) = weight * (n_hat . axis).
-            v_n = weight * axial_face_scale[idx]
+            v_n = weight * source_face_scale[idx]
             if config.velocity_mode == VelocityMode.ACCELERATION:
                 v_n = v_n / (-1j * omega) if omega > 0 else np.zeros_like(v_n)
             coeffs[idx] = 1j * air_density * omega * v_n
