@@ -389,16 +389,6 @@ def _build_horn_in_enclosure_mesh(rear_depth: float):
 
 class TestInferFrameEnclosed:
 
-    def test_source_at_min_uses_normal_direction(self):
-        """Source near min of projection span — normal already forward."""
-        verts, elems, tags = _build_simple_horn_mesh(source_z=0.0, mouth_z=0.3)
-        grid = _mock_grid(verts, elems)
-
-        frame = infer_frame(grid, tags, source_tag=2, origin_at="mouth")
-
-        # axis should point from source toward mouth (+z direction)
-        assert frame.axis[2] > 0.9
-
     def test_negative_source_winding_points_toward_negative_z(self):
         """A canonical -Z source normal defines a horn that fires toward -Z."""
         verts, elems, tags = _build_simple_horn_mesh(
@@ -413,9 +403,9 @@ class TestInferFrameEnclosed:
         assert frame.axis[2] < -0.9
         assert frame.origin[2] == pytest.approx(0.0)
 
-    @pytest.mark.parametrize("rear_depth", [0.16, 0.21, 0.28])
+    @pytest.mark.parametrize("rear_depth", [0.07, 0.16, 0.21, 0.28])
     def test_enclosure_depth_does_not_override_source_winding(self, rear_depth):
-        """Shallow, threshold, and deep boxes retain the same +Z frame."""
+        """Centred, shallow, threshold, and deep boxes retain the same +Z frame."""
         verts, elems, tags = _build_horn_in_enclosure_mesh(rear_depth)
         grid = _mock_grid(verts, elems)
 
@@ -447,47 +437,6 @@ class TestInferFrameEnclosed:
         expected = frame.origin + config.distance_m * frame.axis
         np.testing.assert_allclose(on_axis, np.tile(expected, (4, 1)), atol=1e-12)
         assert np.all(on_axis[:, 2] > 0.07)
-
-    def test_enclosed_geometry_trusts_source_normal(self):
-        """Source at midpoint of span (enclosed) — trusts source normal."""
-        # Source at z=0.15 with mesh spanning 0.0 to 0.3
-        src_verts = np.array([
-            [-0.01, -0.01, 0.15],
-            [0.01, -0.01, 0.15],
-            [0.01, 0.01, 0.15],
-            [-0.01, 0.01, 0.15],
-        ])
-        # Enclosure walls from z=0.0 to z=0.3
-        wall_lo = np.array([
-            [-0.05, -0.05, 0.0],
-            [0.05, -0.05, 0.0],
-            [0.05, 0.05, 0.0],
-            [-0.05, 0.05, 0.0],
-        ])
-        wall_hi = np.array([
-            [-0.05, -0.05, 0.3],
-            [0.05, -0.05, 0.3],
-            [0.05, 0.05, 0.3],
-            [-0.05, 0.05, 0.3],
-        ])
-
-        vertices = np.vstack([src_verts, wall_lo, wall_hi])  # 12 verts
-
-        # Source tris: winding so normal points +z
-        src_elems = np.array([[0, 1, 2], [0, 2, 3]])
-        # Body tris at extremes
-        body_elems = np.array([
-            [4, 5, 6], [6, 7, 4],
-            [8, 9, 10], [10, 11, 8],
-        ])
-        elements = np.vstack([src_elems, body_elems])
-        tags = np.array([2, 2, 1, 1, 1, 1], dtype=np.int32)
-
-        grid = _mock_grid(vertices.T, elements.T)
-        frame = infer_frame(grid, tags, source_tag=2, origin_at="mouth")
-
-        # A tagged source normal is authoritative regardless of its position.
-        assert frame.axis[2] > 0.9
 
     def test_no_source_tag_raises(self):
         verts, elems, tags = _build_simple_horn_mesh(0.0, 0.3)
@@ -539,50 +488,24 @@ class TestInferFrameFallback:
 
 class TestInferFrameAreaWeighting:
 
-    def test_large_triangle_dominates_normal(self):
-        """A single large triangle should dominate the average normal
-        over many small triangles, thanks to area weighting via np.sum."""
-        # Large triangle at z=0 with normal +z, area ~1
-        large = np.array([
-            [0.0, 0.0, 0.0],
-            [1.0, 0.0, 0.0],
-            [0.0, 1.0, 0.0],
+    def test_faces_are_weighted_by_area(self):
+        """A +Z face and a +X face of a tenth its area tilt the axis by a tenth."""
+        vertices = np.array([
+            [0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0],
+            [2.0, 0.0, 0.0], [2.0, 0.1, 0.0], [2.0, 0.0, 1.0],
         ])
-        # Two tiny triangles with normal -z, area ~0.0001 each
-        tiny1 = np.array([
-            [0.0, 0.0, 0.0],
-            [0.0, 0.01, 0.0],
-            [0.01, 0.0, 0.0],
-        ])
-        tiny2 = np.array([
-            [0.0, 0.0, 0.0],
-            [0.01, 0.0, 0.0],
-            [0.0, 0.01, 0.0],
-        ])
+        elements = np.array([[0, 1, 2], [3, 4, 5]])
+        tags = np.array([2, 2], dtype=np.int32)
 
-        # The large triangle: cross((1,0,0)-(0,0,0), (0,1,0)-(0,0,0)) = (0,0,1)
-        # tiny1: cross((0,0.01,0), (0.01,0,0)) = (0,0,-0.0001)
-        # tiny2: cross((0.01,0,0), (0,0.01,0)) = (0,0,0.0001)
-        # Net sum should strongly point +z
+        frame = infer_frame(
+            _mock_grid(vertices.T, elements.T), tags, source_tag=2, origin_at="throat",
+        )
 
-        vertices = np.vstack([large, tiny1, tiny2])  # 9 verts
-
-        # All source elements
-        elements = np.array([[0, 1, 2], [3, 4, 5], [6, 7, 8]])
-        tags = np.array([2, 2, 2], dtype=np.int32)
-
-        # Need a body element to give the mesh some extent
-        body_vert = np.array([[0.0, 0.0, 0.5]])
-        vertices = np.vstack([vertices, body_vert])  # 10 verts
-        body_elem = np.array([[0, 1, 9]])  # random body tri
-        elements = np.vstack([elements, body_elem])
-        tags = np.append(tags, 1)
-
-        grid = _mock_grid(vertices.T, elements.T)
-        frame = infer_frame(grid, tags, source_tag=2)
-
-        # Large triangle has normal +z and dominates; axis should be +z
-        assert frame.axis[2] > 0.99
+        np.testing.assert_allclose(
+            frame.axis, np.array([0.1, 0.0, 1.0]) / np.sqrt(1.01), atol=1e-12,
+        )
+        large, small = np.array([1.0, 1.0, 0.0]) / 3.0, np.array([6.0, 0.1, 1.0]) / 3.0
+        np.testing.assert_allclose(frame.origin, (10.0 * large + small) / 11.0, atol=1e-12)
 
     def test_tiny_reversed_first_triangle_does_not_reverse_enclosed_axis(self):
         """A small winding outlier must not determine the normal hemisphere."""
@@ -631,8 +554,9 @@ class TestInferFrameOrigin:
         verts, elems, tags = _build_simple_horn_mesh(0.0, 0.3)
         grid = _mock_grid(verts, elems)
         frame = infer_frame(grid, tags, source_tag=2, origin_at="mouth")
-        # mouth_center should be near z=0.3
-        assert frame.origin[2] > 0.2
+        np.testing.assert_allclose(frame.axis, [0.0, 0.0, 1.0], atol=1e-12)
+        np.testing.assert_allclose(frame.origin, [0.0, 0.0, 0.3], atol=1e-12)
+        np.testing.assert_allclose(frame.source_center, [0.0, 0.0, 0.0], atol=1e-12)
         np.testing.assert_allclose(frame.origin, frame.mouth_center)
 
     def test_origin_throat(self):
