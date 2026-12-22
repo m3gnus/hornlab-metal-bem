@@ -569,55 +569,54 @@ class TestAxialFaceScale:
 
     AXIS = np.array([0.0, 0.0, 1.0])  # forward (throat->mouth) axis for the fixture
 
-    def test_flat_disc_projects_to_unity(self):
-        from hornlab_metal_bem.bie import _build_axial_face_scale
+    @staticmethod
+    def _scale(grid, tags, source_tag, axis):
+        from hornlab_metal_bem.bie import _build_source_face_scale
 
+        config = SolveConfig(
+            velocity_sources={source_tag: 1.0}, source_motion=SourceMotion.AXIAL
+        )
+        return _build_source_face_scale(grid, tags, config, axis, np.zeros(3))
+
+    def test_flat_disc_projects_to_unity(self):
         grid = _two_face_cap_grid(0.0)
         tags = np.array([2, 2], dtype=np.int32)
-        scale = _build_axial_face_scale(grid, tags, [2], self.AXIS)
+        scale = self._scale(grid, tags, 2, self.AXIS)
         np.testing.assert_allclose(scale, [1.0, 1.0], atol=1e-12)
 
     def test_tilted_cap_projects_to_cos_theta(self):
-        from hornlab_metal_bem.bie import _build_axial_face_scale
-
         theta = np.deg2rad(35.0)
         grid = _two_face_cap_grid(theta)
         tags = np.array([2, 2], dtype=np.int32)
-        scale = _build_axial_face_scale(grid, tags, [2], self.AXIS)
+        scale = self._scale(grid, tags, 2, self.AXIS)
         # Both faces sit at theta off the axis -> both project to cos(theta).
         np.testing.assert_allclose(
             scale, [np.cos(theta), np.cos(theta)], rtol=1e-9
         )
 
     def test_non_source_faces_stay_zero(self):
-        from hornlab_metal_bem.bie import _build_axial_face_scale
-
         theta = np.deg2rad(40.0)
         grid = _two_face_cap_grid(theta)
         tags = np.array([2, 7], dtype=np.int32)  # only face 0 is the source
-        scale = _build_axial_face_scale(grid, tags, [2], self.AXIS)
+        scale = self._scale(grid, tags, 2, self.AXIS)
         np.testing.assert_allclose(scale[0], np.cos(theta), rtol=1e-9)
         assert scale[1] == 0.0  # tag 7 is not a source face
 
     def test_absent_source_tag_returns_none(self):
         """No source faces -> None, so the caller keeps the bit-identical
         uniform-normal path."""
-        from hornlab_metal_bem.bie import _build_axial_face_scale
-
         grid = _two_face_cap_grid(np.deg2rad(20.0))
         tags = np.array([2, 2], dtype=np.int32)
-        assert _build_axial_face_scale(grid, tags, [99], self.AXIS) is None
+        assert self._scale(grid, tags, 99, self.AXIS) is None
 
     def test_degenerate_axis_raises(self):
         """A zero-length axis raises rather than silently running uniform
         normal; a tag with no faces keeps returning None."""
-        from hornlab_metal_bem.bie import _build_axial_face_scale
-
         grid = _two_face_cap_grid(np.deg2rad(20.0))
         tags = np.array([2, 2], dtype=np.int32)
         with pytest.raises(ValueError, match="axis"):
-            _build_axial_face_scale(grid, tags, [2], np.zeros(3))
-        assert _build_axial_face_scale(grid, tags, [99], np.zeros(3)) is None
+            self._scale(grid, tags, 2, np.zeros(3))
+        assert self._scale(grid, tags, 99, np.zeros(3)) is None
 
     def test_two_sided_tag_is_axial_dipole_path(self):
         """Dipole path: one source tag covering both diaphragm sides under
@@ -686,35 +685,6 @@ class TestSourceFaceScaleProfiles:
             source_face_scale=scale,
         )
         assert np.array_equal(direct, via_scale)
-
-    def test_axial_source_motion_matches_legacy_helper(self):
-        from hornlab_metal_bem.bie import (
-            _build_axial_face_scale,
-            _build_source_face_scale,
-        )
-
-        theta = np.deg2rad(35.0)
-        grid = _two_face_cap_grid(theta)
-        tags = np.array([2, 2], dtype=np.int32)
-        config = SolveConfig(
-            velocity_sources={2: 1.0}, source_motion=SourceMotion.AXIAL
-        )
-
-        legacy = _build_axial_face_scale(grid, tags, [2], self.AXIS)
-        general = _build_source_face_scale(grid, tags, config, self.AXIS, self.CENTER)
-        assert np.array_equal(general, legacy)
-
-    def test_degenerate_axis_axial_raises(self):
-        from hornlab_metal_bem.bie import _build_source_face_scale
-
-        grid = _two_face_cap_grid(np.deg2rad(20.0))
-        tags = np.array([2, 2], dtype=np.int32)
-        config = SolveConfig(
-            velocity_sources={2: 1.0}, source_motion=SourceMotion.AXIAL
-        )
-
-        with pytest.raises(ValueError, match="axis"):
-            _build_source_face_scale(grid, tags, config, np.zeros(3), self.CENTER)
 
     def test_raised_cosine_taper_decreases_with_normalized_radius(self):
         from hornlab_metal_bem.bie import _build_source_face_scale
