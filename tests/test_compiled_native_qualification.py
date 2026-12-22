@@ -89,6 +89,12 @@ def uv_sphere(center, radius=RADIUS, n_theta=14, n_phi=32):
     return points + center, faces
 
 
+def mirrored_model_sphere(center):
+    """A coarse sphere for the mirror comparisons: the reduced and the full
+    model share its mesh, so they agree however coarse it is."""
+    return uv_sphere(center, n_theta=8, n_phi=16)
+
+
 def mirror_faces(faces):
     return faces[:, ::-1]  # reflection reverses orientation
 
@@ -213,7 +219,7 @@ def half_sphere_x():
 def whole_driver_copies(symmetry):
     """One complete sphere off the planes, plus the explicit mirrored model."""
     center = [0.15, 0.12 if symmetry == "xy" else 0.0, 0.0]
-    pts, faces = uv_sphere(center)
+    pts, faces = mirrored_model_sphere(center)
     orbit = 4 if symmetry == "xy" else 2
     reduced = build(
         [("m", pts, [(2, faces, "d0")])],
@@ -235,7 +241,7 @@ def whole_driver_copies(symmetry):
 
 def cut_driver_with_copy():
     """Half sphere cut by X=0 at y=+d, mirrored to a second driver at y=-d."""
-    pts, faces = uv_sphere([0.0, 0.15, 0.0])
+    pts, faces = mirrored_model_sphere([0.0, 0.15, 0.0])
     half = faces[np.all(pts[faces][:, :, 0] >= 0.0, axis=1)]
     params = {
         "surface_completion_factor": 2,
@@ -254,9 +260,9 @@ def cut_driver_with_copy():
 
 def mixed_orbits():
     """Cut half-sphere at the origin (orbit 1) coupled to a mirrored whole sphere (orbit 2)."""
-    pts_a, faces_a = uv_sphere([0.0, 0.0, 0.0])
+    pts_a, faces_a = mirrored_model_sphere([0.0, 0.0, 0.0])
     half_a = faces_a[np.all(pts_a[faces_a][:, :, 0] >= 0.0, axis=1)]
-    pts_b, faces_b = uv_sphere([0.15, 0.0, 0.13])
+    pts_b, faces_b = mirrored_model_sphere([0.15, 0.0, 0.13])
     params_a = {
         "surface_completion_factor": 2,
         "symmetry_role": "fractional_driver",
@@ -528,10 +534,9 @@ def test_colliding_tags_across_meshes_match_merged_mesh(formulation):
         )
 
 
-def fine_sphere():
-    """A finer driven sphere for the dipole's interior Dirichlet frequency."""
-    pts, faces = uv_sphere([0.0, 0.0, 0.0], n_theta=24, n_phi=48)
-    request = build([("m", pts, [(2, faces, "d")])], [("d", *driver())])
+def dipole_resonance_sphere():
+    """The driven sphere at the dipole's interior Dirichlet frequency."""
+    request = single_sphere()
     # ka = 4.4934 is the first zero of j1: the translating sphere's own
     # interior Dirichlet eigenvalue, where the plain exterior equation is
     # singular. Probe it and its immediate neighbours.
@@ -549,7 +554,7 @@ def test_burton_miller_transducer_holds_at_the_dipole_dirichlet_frequency():
     probes, so the standard equation is not required to fail here; the
     monopole control in test_burton_miller_native.py shows that spike.)"""
     native()
-    request = fine_sphere()
+    request = dipole_resonance_sphere()
     q = solve(request, "burton_miller").quantities
     worst = 0.0
     for f, freq in enumerate(request["frequencies_hz"]):
