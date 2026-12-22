@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from functools import lru_cache
+
 import numpy as np
 import pytest
 
@@ -89,9 +91,10 @@ def test_complex_k_robin_corrected_gpu_matches_reference(monkeypatch):
 
 @pytest.mark.slow
 def test_impedance_source_callback_end_to_end_distinct_beta(monkeypatch):
-    """Through the full solve pipeline: a beta(f) callback produces different
-    results at two frequencies whose ONLY difference is the wall admittance on
-    tag 8, and both frequencies are flagged robin_boundary."""
+    """Through the full solve pipeline, each frequency gets its own beta(f).
+
+    Two frequencies always differ in pressure, whatever the wall does, so each
+    row is compared with a solve that holds that row's admittance fixed."""
     status = discover_native_runtime(run_smoke_test=True)
     if not status.available:
         pytest.skip(
@@ -110,27 +113,33 @@ def test_impedance_source_callback_end_to_end_distinct_beta(monkeypatch):
             )
         },
     )
-    # Static value held fixed for both frequencies; the callback flips tag 8
-    # between two betas. Declare tag 8 in impedance_sources so the Neumann
-    # builder skip rule is satisfied even without the callback union.
-    config = metal_bem.native_config(
-        formulation="complex_k",
-        complex_k_shift=0.005,
-        velocity_sources={2: 1.0},
-        impedance_sources={8: 0.0 + 0.0j},
-        impedance_source_callback=lambda f: {8: (0.05 if f < 200 else 0.30) + 0j},
-        observation=observation,
-    )
 
-    # Two frequencies, same k except for the float32 rounding; the meaningful
-    # difference is the callback beta (0.05 below 200 Hz, 0.30 at/above).
-    result = metal_bem.solve_frequencies(mesh, [180.0, 220.0], config)
+    def solve(frequencies, beta, callback=None):
+        return metal_bem.solve_frequencies(
+            mesh,
+            frequencies,
+            metal_bem.native_config(
+                formulation="complex_k",
+                complex_k_shift=0.005,
+                velocity_sources={2: 1.0},
+                impedance_sources={8: beta + 0.0j},
+                impedance_source_callback=callback,
+                observation=observation,
+            ),
+        )
+
+    # The callback overrides the static 0.0: 0.05 below 200 Hz, 0.30 above.
+    result = solve(
+        [180.0, 220.0], 0.0, lambda f: {8: (0.05 if f < 200 else 0.30) + 0j}
+    )
+    light = solve([180.0, 220.0], 0.05)
+    heavy = solve([220.0], 0.30)
 
     assert all(d["robin_boundary"] is True for d in result.native_diagnostics)
-    # Distinct beta -> distinct on-/off-axis pressure between the two cases.
-    assert not np.allclose(
-        result.pressure_complex[0], result.pressure_complex[1]
-    )
+    assert _complex_rel_l2(result.pressure_complex[0], light.pressure_complex[0]) < 2.0e-4
+    assert _complex_rel_l2(result.pressure_complex[1], heavy.pressure_complex[0]) < 2.0e-4
+    # The two admittances are far enough apart at 220 Hz to tell them apart.
+    assert _complex_rel_l2(light.pressure_complex[1], heavy.pressure_complex[0]) > 1.0e-2
 
 
 def test_impedance_source_callback_passivity_guard_through_solve():
@@ -172,6 +181,7 @@ _UNIT_SPHERE_CHIEF_POINTS = np.array(
 )
 
 
+@lru_cache(maxsize=1)
 def _unit_sphere_fictitious_resonance_hz() -> tuple[float, float, float]:
     """Locate the strongest exterior-BIE fictitious-eigenvalue dip of the
     128-triangle unit sphere by the dense-solve rcond minimum over a band, and

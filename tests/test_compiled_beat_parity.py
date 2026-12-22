@@ -15,6 +15,7 @@ import json
 import numpy as np
 import pytest
 from test_compiled import (
+    _record_mesh_reads,
     adapter,
     api,
     native_mesh_loading_is_not_needed_for_translation_tests,  # noqa: F401  (autouse)
@@ -393,12 +394,10 @@ def test_burton_miller_refusals_come_before_mesh_io(calls, monkeypatch, symmetry
     w = request()
     w["solver_options"]["symmetry"] = symmetry
 
-    def no_mesh(*args, **kwargs):
-        pytest.fail("mesh I/O before the formulation was validated")
-
-    monkeypatch.setattr(adapter, "_surface", no_mesh)
+    reads = _record_mesh_reads(monkeypatch)
     with pytest.raises(ValueError, match=match):
         api.solve_compiled(w, native_formulation="burton_miller", complex_k_shift=shift)
+    assert reads == []
     assert not calls
 
 
@@ -424,13 +423,24 @@ def test_worker_can_publish_native_progress_without_changing_protocol(calls, mon
     assert [entry["observation_pressure_complex"] for _, _, entry in observed] == [[0], [1], [2]]
 
 
-@pytest.mark.parametrize("formulation,shift", [("burton_miller", .005), ("complex_k", -1),
-                                               ("complex_k", float("nan")), ("complex_k", True)])
-def test_worker_refuses_invalid_native_formulation_before_mesh_io(calls, formulation, shift):
+@pytest.mark.parametrize("formulation,shift,reason", [
+    ("burton_miller", .005, "complex_k_shift must be 0"),
+    ("complex_k", -1, "finite and non-negative"),
+    ("complex_k", float("nan"), "finite and non-negative"),
+    ("complex_k", True, "finite and non-negative"),
+])
+def test_worker_refuses_invalid_native_formulation_before_mesh_io(
+    calls, monkeypatch, formulation, shift, reason,
+):
+    reads = _record_mesh_reads(monkeypatch)
     worker = beat_worker.MetalEngineWorker(
         availability={"available": True}, native_formulation=formulation, complex_k_shift=shift,
     )
-    assert list(worker.submit(request()))[-1]["type"] == "failed"
+    last = list(worker.submit(request()))[-1]
+    assert last["type"] == "failed"
+    assert reason in last["error"]
+    # The worker turns any exception into this event, so look at the reads too.
+    assert reads == []
     assert not calls
 
 

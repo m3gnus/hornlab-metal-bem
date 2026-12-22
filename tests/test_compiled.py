@@ -51,6 +51,35 @@ def packed(a, dtype):
     }
 
 
+def _record_mesh_reads(monkeypatch):
+    """Record, and refuse, both steps that open a mesh."""
+    reads = []
+
+    def record(name):
+        def read(*args, **kwargs):
+            reads.append(name)
+            raise AssertionError(f"{name} opened a mesh")
+
+        return read
+
+    for name in ("_mesh_provenance", "_surface"):
+        monkeypatch.setattr(adapter, name, record(name))
+    return reads
+
+
+def _leave_a_hole(mesh_data):
+    """Drop one third of the last face, keeping every declared tag present."""
+    points = adapter._packed_array(mesh_data["points"])
+    cells = mesh_data["cells"][0]
+    faces = adapter._packed_array(cells["connectivity"])
+    tags = adapter._packed_array(cells["physical_tags"])
+    points = np.vstack([points, points[faces[3]].mean(axis=0)])
+    faces = np.vstack([faces[:3], [[1, 2, 4], [2, 3, 4]]])
+    mesh_data["points"] = packed(points, "<f8")
+    cells["connectivity"] = packed(faces, "<i8")
+    cells["physical_tags"] = packed(np.append(tags, 14), "<i8")
+
+
 def request():
     # Outward tetrahedron, two source components, one owning two tags.
     points = np.array(
@@ -164,10 +193,8 @@ def test_preflight_validates_surface_without_invoking_solver(monkeypatch):
     monkeypatch.setattr(api, "solve_multi_source", lambda *args: pytest.fail("solve was called"))
     api.validate_compiled(request())
     bad = request()
-    cells = bad["compiled_system"]["meshes"][0]["mesh_data"]["cells"][0]
-    cells["connectivity"] = packed([[0, 2, 1], [0, 1, 3], [0, 3, 2]], "<i8")
-    cells["physical_tags"] = packed([11, 12, 13], "<i8")
-    with pytest.raises(ValueError):
+    _leave_a_hole(bad["compiled_system"]["meshes"][0]["mesh_data"])
+    with pytest.raises(ValueError, match="closed consistently oriented manifold"):
         api.validate_compiled(bad)
 
 
@@ -292,19 +319,25 @@ def test_unsupported_or_malformed_physics_refused_before_mesh_io(monkeypatch, ch
     w = request()
     change(w)
 
-    def no_read(*args):
-        pytest.fail("unsupported request reached mesh I/O")
-
-    monkeypatch.setattr(adapter, "_surface", no_read)
+    reads = _record_mesh_reads(monkeypatch)
     with pytest.raises((ValueError, KeyError)):
         api.solve_compiled(w)
+    assert reads == []
 
 
 @pytest.mark.parametrize(
-    "defect",
-    ["missing-tag", "open", "inward", "non-manifold", "zero-area", "infinite-baffle"],
+    "defect,reason",
+    [
+        ("missing-tag", "tags must match all declared boundaries"),
+        ("open", "closed consistently oriented manifold"),
+        ("inward", "outward winding"),
+        ("non-manifold", "closed consistently oriented manifold"),
+        ("repeated-vertex", "vertex indices|degenerate"),
+        ("zero-area", "degenerate triangles"),
+        ("infinite-baffle", "infinite-baffle mesh semantics"),
+    ],
 )
-def test_bad_mesh_never_reaches_native_solve(monkeypatch, defect):
+def test_bad_mesh_never_reaches_native_solve(monkeypatch, defect, reason):
     w = request()
     d = w["compiled_system"]["meshes"][0]["mesh_data"]
     faces = adapter._packed_array(d["cells"][0]["connectivity"])
@@ -313,15 +346,21 @@ def test_bad_mesh_never_reaches_native_solve(monkeypatch, defect):
         tags[0] = 99
         d["physical_names"]["99"] = [99, 2]
     elif defect == "open":
-        faces = faces[:3]
-        tags = tags[:3]
+        _leave_a_hole(d)
+        faces = adapter._packed_array(d["cells"][0]["connectivity"])
+        tags = adapter._packed_array(d["cells"][0]["physical_tags"])
     elif defect == "inward":
         faces = faces[:, [0, 2, 1]]
     elif defect == "non-manifold":
         faces = np.vstack([faces, faces[0]])
         tags = np.append(tags, tags[0])
-    elif defect == "zero-area":
+    elif defect == "repeated-vertex":
         faces[0] = [0, 0, 1]
+    elif defect == "zero-area":
+        # Three different vertices on one line.
+        points = adapter._packed_array(d["points"])
+        points[2] = [0.5, 0.0, 0.0]
+        d["points"] = packed(points, "<f8")
     else:
         d["physical_names"]["mouth_aperture"] = d["physical_names"].pop("11")
     d["cells"][0]["connectivity"] = packed(faces, "<i8")
@@ -329,7 +368,7 @@ def test_bad_mesh_never_reaches_native_solve(monkeypatch, defect):
     monkeypatch.setattr(
         api, "solve_frequencies", lambda *args: pytest.fail("bad mesh submitted")
     )
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match=reason):
         api.solve_compiled(w)
 
 
@@ -374,8 +413,11 @@ def test_cancel_before_mesh_and_between_frequencies(monkeypatch, tmp_path):
     monkeypatch.setattr(
         api, "solve_frequencies", lambda *a: pytest.fail("cancelled solve submitted")
     )
-    with pytest.raises(InterruptedError):
-        api.solve_compiled(w)
+    with monkeypatch.context() as patch:
+        reads = _record_mesh_reads(patch)
+        with pytest.raises(InterruptedError):
+            api.solve_compiled(w)
+        assert reads == []
     marker.unlink()
 
     def solve(path, freqs, cfg):
@@ -413,6 +455,26 @@ def test_invalid_native_result_rejected(monkeypatch, defect):
     monkeypatch.setattr(api, "solve_frequencies", solve)
     with pytest.raises(RuntimeError):
         api.solve_compiled(w)
+
+
+@pytest.mark.parametrize("count", [1, 3])
+def test_wrong_number_of_source_columns_is_refused(monkeypatch, count):
+    """A lost or extra column would pair a drive with another drive's field."""
+    column = SimpleNamespace(
+        frequencies_hz=np.array([200.0, 80.0, 120.0]),
+        pressure_complex=np.ones((3, 1, 3), complex),
+    )
+    seen = []
+
+    def solve(loaded, sources, config, freqs):
+        seen.append(len(sources))
+        assert np.array_equal(freqs, column.frequencies_hz)
+        return [column] * count
+
+    monkeypatch.setattr(api, "solve_multi_source", solve)
+    with pytest.raises(RuntimeError, match="wrong number of source results"):
+        api.solve_compiled(request())
+    assert seen == [2]
 
 
 def test_capabilities_and_backend_precision_guards():
