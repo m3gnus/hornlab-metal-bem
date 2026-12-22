@@ -1109,15 +1109,18 @@ def test_native_discovery_requires_binary_with_swift_on_path(monkeypatch, tmp_pa
     assert any("HORNLAB_METAL_BEM_NATIVE" in reason for reason in status.reasons)
 
 
-def test_native_discovery_prefers_compiled_package_helper_without_swift(
+@pytest.mark.parametrize("swift_path", [None, "/usr/bin/swift"])
+def test_native_discovery_prefers_compiled_package_helper(
     monkeypatch,
     tmp_path,
+    swift_path,
 ):
     binary = _write_native_package_binary(tmp_path)
     monkeypatch.setattr(native.platform, "system", lambda: "Darwin")
     monkeypatch.setattr(native.platform, "machine", lambda: "arm64")
     monkeypatch.delenv("HORNLAB_METAL_BEM_SWIFT", raising=False)
-    monkeypatch.setattr(native.shutil, "which", lambda name: None)
+    monkeypatch.delenv("HORNLAB_METAL_BEM_NATIVE", raising=False)
+    monkeypatch.setattr(native.shutil, "which", lambda name: swift_path)
 
     calls = []
 
@@ -1133,37 +1136,12 @@ def test_native_discovery_prefers_compiled_package_helper_without_swift(
     )
 
     assert status.available is True
-    assert status.swift_path is None
+    assert status.swift_path == swift_path
     assert status.helper_executable_path == binary
     assert status.helper_source == "swift-package"
     assert status.smoke_test_ran is True
     assert status.smoke_test_ok is True
-    assert calls[0] == [str(binary), "--smoke"]
-
-
-def test_native_discovery_can_run_smoke_test(monkeypatch, tmp_path):
-    _write_native_package_binary(tmp_path)
-    monkeypatch.setattr(native.platform, "system", lambda: "Darwin")
-    monkeypatch.setattr(native.platform, "machine", lambda: "arm64")
-    monkeypatch.setattr(native.shutil, "which", lambda name: "/usr/bin/swift")
-
-    calls = []
-
-    def fake_run(command, **kwargs):
-        calls.append(command)
-        return native.subprocess.CompletedProcess(command, 0, "ok\n", "")
-
-    monkeypatch.setattr(native, "_run_native_command", fake_run)
-
-    status = discover_native_runtime(
-        MetalNativeRuntimeConfig(backend_dir=tmp_path),
-        run_smoke_test=True,
-    )
-
-    assert status.available is True
-    assert status.smoke_test_ran is True
-    assert status.smoke_test_ok is True
-    assert calls[0][-1] == "--smoke"
+    assert calls == [[str(binary), "--smoke"]]
 
 
 def test_native_discovery_reports_failed_smoke_test(monkeypatch, tmp_path):
@@ -1921,11 +1899,11 @@ def test_native_executable_pair_atomic_matches_reference_on_tiny_mesh(
     assert assembly.matrix_shape == (4, 4)
 
 
-def test_native_executable_pair_atomic_corrected_yz_xz_matches_full_domain(
+def test_native_executable_default_corrected_yz_xz_matches_full_domain(
     monkeypatch,
     tmp_path,
 ):
-    """pair_atomic must reproduce the entrywise yz+xz half-vs-full parity."""
+    """The default kernel must reproduce the full domain, image corners included."""
     status = discover_native_runtime(run_smoke_test=True)
     if not status.available:
         pytest.skip(
@@ -1935,17 +1913,17 @@ def test_native_executable_pair_atomic_corrected_yz_xz_matches_full_domain(
 
     monkeypatch.setenv("HORNLAB_METAL_BEM_NATIVE_ASSEMBLY_MODE", "corrected")
     monkeypatch.delenv("HORNLAB_METAL_BEM_NATIVE_DUFFY_MODE", raising=False)
-    monkeypatch.setenv(
+    monkeypatch.delenv(
         "HORNLAB_METAL_BEM_NATIVE_REGULAR_ASSEMBLY_IMPL",
-        "pair_atomic",
+        raising=False,
     )
     frequency_hz = 100.0
     k_real = 1.8318326
 
     with MetalNativeStandardSession.create_session(
         geometry_buffers=_tiny_yz_xz_full_buffers(),
-        work_dir=tmp_path / "native-full-pair-atomic-yz-xz-session",
-        session_id="native-full-pair-atomic-yz-xz-test",
+        work_dir=tmp_path / "native-full-default-yz-xz-session",
+        session_id="native-full-default-yz-xz-test",
     ) as full_session:
         full_assembly = full_session.assemble_standard_neumann(
             frequency_hz,
@@ -1956,8 +1934,8 @@ def test_native_executable_pair_atomic_corrected_yz_xz_matches_full_domain(
 
     with MetalNativeStandardSession.create_session(
         geometry_buffers=_tiny_yz_xz_parity_quarter_buffers(),
-        work_dir=tmp_path / "native-quarter-pair-atomic-yz-xz-session",
-        session_id="native-quarter-pair-atomic-yz-xz-test",
+        work_dir=tmp_path / "native-quarter-default-yz-xz-session",
+        session_id="native-quarter-default-yz-xz-test",
         symmetry_plane="yz+xz",
         check_open_edges=False,
     ) as quarter_session:
@@ -1991,11 +1969,12 @@ def test_native_executable_pair_atomic_corrected_yz_xz_matches_full_domain(
     result = json.loads(
         (
             tmp_path
-            / "native-quarter-pair-atomic-yz-xz-session"
+            / "native-quarter-default-yz-xz-session"
             / "quarter-assembly"
             / "assembly-result.json"
         ).read_text(encoding="utf-8")
     )
+    assert result["symmetry_plane"] == "yz+xz"
     assert result["implementation"] == (
         "swift_native_metal_pair_atomic_regular_plus_metal_duffy_blocks"
     )
@@ -2231,7 +2210,7 @@ def test_native_near_quadrature_auto_varies_level_per_batch_case(
 
     monkeypatch.setenv("HORNLAB_METAL_BEM_NATIVE_ASSEMBLY_MODE", "corrected")
     monkeypatch.setenv("HORNLAB_METAL_BEM_NATIVE_DUFFY_MODE", "cpu")
-    monkeypatch.setenv("HORNLAB_METAL_BEM_NATIVE_REGULAR_ASSEMBLY_IMPL", "entrywise")
+    monkeypatch.setenv("HORNLAB_METAL_BEM_NATIVE_REGULAR_ASSEMBLY_IMPL", "pair_atomic")
     monkeypatch.setenv("HORNLAB_METAL_BEM_NATIVE_NEAR_QUADRATURE", "auto")
     frequencies = np.array([10.0, 50.0, 100.0], dtype=np.float64)
     k_real = np.array([0.18318326, 0.9159163, 1.8318326], dtype=np.float32)
@@ -2259,6 +2238,10 @@ def test_native_near_quadrature_auto_varies_level_per_batch_case(
             / "assembly-batch-result.json"
         ).read_text(encoding="utf-8")
     )
+    assert {
+        case["metal_dispatch"]["regular_assembly_implementation"]
+        for case in result["cases"]
+    } == {"pair_atomic"}
     assert [case["near_quadrature_level"] for case in result["cases"]] == [
         0,
         1,
@@ -2289,7 +2272,7 @@ def test_native_near_quadrature_corrects_close_non_touching_pair(
 
     monkeypatch.setenv("HORNLAB_METAL_BEM_NATIVE_ASSEMBLY_MODE", "corrected")
     monkeypatch.setenv("HORNLAB_METAL_BEM_NATIVE_DUFFY_MODE", "cpu")
-    monkeypatch.setenv("HORNLAB_METAL_BEM_NATIVE_REGULAR_ASSEMBLY_IMPL", "entrywise")
+    monkeypatch.setenv("HORNLAB_METAL_BEM_NATIVE_REGULAR_ASSEMBLY_IMPL", "pair_atomic")
     buffers = _near_quadrature_geometry_buffers()
     neumann = np.array([1.0 + 0.0j, 0.0 + 0.0j], dtype=np.complex64)
     k_real = 1.8318326
@@ -2330,6 +2313,9 @@ def test_native_near_quadrature_corrects_close_non_touching_pair(
     base_result, base_matrix = run_case("base", None)
     near_result, near_matrix = run_case("enabled", "2:1.5")
 
+    for result in (base_result, near_result):
+        dispatch = result["metal_dispatch"]
+        assert dispatch["regular_assembly_implementation"] == "pair_atomic"
     assert "near_quadrature" not in base_result
     assert near_result["near_quadrature"]["level"] == 2
     assert near_result["near_quadrature"]["threshold"] == pytest.approx(1.5)
@@ -2671,81 +2657,6 @@ def test_native_executable_yz_xz_symmetry_matches_even_full_domain_solve(
         ).read_text(encoding="utf-8")
     )
     assert result["symmetry_plane"] == "yz+xz"
-
-
-def test_native_executable_corrected_yz_xz_symmetry_applies_image_duffy(
-    monkeypatch,
-    tmp_path,
-):
-    status = discover_native_runtime(run_smoke_test=True)
-    if not status.available:
-        pytest.skip(
-            "Swift/Metal native helper unavailable: "
-            + "; ".join(status.unavailable_reasons)
-        )
-
-    monkeypatch.setenv("HORNLAB_METAL_BEM_NATIVE_ASSEMBLY_MODE", "corrected")
-    monkeypatch.delenv("HORNLAB_METAL_BEM_NATIVE_DUFFY_MODE", raising=False)
-    frequency_hz = 100.0
-    k_real = 1.8318326
-
-    with MetalNativeStandardSession.create_session(
-        geometry_buffers=_tiny_yz_xz_full_buffers(),
-        work_dir=tmp_path / "native-full-corrected-yz-xz-session",
-        session_id="native-full-corrected-yz-xz-test",
-    ) as full_session:
-        full_assembly = full_session.assemble_standard_neumann(
-            frequency_hz,
-            k_real,
-            np.ones(4, dtype=np.complex64),
-            operation_id="full-assembly",
-        )
-
-    with MetalNativeStandardSession.create_session(
-        geometry_buffers=_tiny_yz_xz_parity_quarter_buffers(),
-        work_dir=tmp_path / "native-quarter-corrected-yz-xz-session",
-        session_id="native-quarter-corrected-yz-xz-test",
-        symmetry_plane="yz+xz",
-        check_open_edges=False,
-    ) as quarter_session:
-        quarter_assembly = quarter_session.assemble_standard_neumann(
-            frequency_hz,
-            k_real,
-            np.array([1.0 + 0.0j], dtype=np.complex64),
-            operation_id="quarter-assembly",
-        )
-
-    full_matrix, full_rhs = _read_complex_assembly(full_assembly)
-    quarter_matrix, quarter_rhs = _read_complex_assembly(quarter_assembly)
-    row_orbits = [
-        np.array([0], dtype=np.int64),
-        np.array([1, 3], dtype=np.int64),
-        np.array([2, 4], dtype=np.int64),
-    ]
-    even_full_matrix, even_full_rhs = orbit_reduce_matrix_rhs(
-        full_matrix,
-        full_rhs,
-        row_orbits,
-    )
-
-    assert np.linalg.norm(quarter_matrix - even_full_matrix) / np.linalg.norm(
-        even_full_matrix
-    ) < 1.0e-6
-    assert np.linalg.norm(quarter_rhs - even_full_rhs) / np.linalg.norm(
-        even_full_rhs
-    ) < 1.0e-6
-
-    result = json.loads(
-        (
-            tmp_path
-            / "native-quarter-corrected-yz-xz-session"
-            / "quarter-assembly"
-            / "assembly-result.json"
-        ).read_text(encoding="utf-8")
-    )
-    assert result["symmetry_plane"] == "yz+xz"
-    assert result["duffy_corrections"]["image_singular_correction"] is True
-    assert result["duffy_corrections"]["image_adjacent_pairs"] == 15
 
 
 def test_native_executable_xy_symmetry_matches_even_full_domain_solve(
@@ -3184,10 +3095,8 @@ def test_native_executable_resident_batch_matches_single_assembly(
     assert np.linalg.norm(batch_rhs - single_rhs) / np.linalg.norm(single_rhs) < 1e-5
 
 
-def test_native_executable_resident_assembly_solve_matches_python_solve(
-    monkeypatch,
-    tmp_path,
-):
+def test_native_executable_dense_solve_precisions_match_numpy(monkeypatch, tmp_path):
+    """Both precisions solve the same assembled system, without refinement."""
     status = discover_native_runtime(run_smoke_test=True)
     if not status.available:
         pytest.skip(
@@ -3196,60 +3105,62 @@ def test_native_executable_resident_assembly_solve_matches_python_solve(
         )
 
     monkeypatch.setenv("HORNLAB_METAL_BEM_NATIVE_ASSEMBLY_MODE", "corrected")
+    monkeypatch.setenv("HORNLAB_METAL_BEM_NATIVE_DENSE_SOLVE_REFINE", "0")
     monkeypatch.delenv("HORNLAB_METAL_BEM_NATIVE_DUFFY_MODE", raising=False)
     neumann = np.array([[1.0 + 0.0j, 0.0 + 0.5j]], dtype=np.complex64)
     frequency_hz = np.array([100.0], dtype=np.float64)
     k_real = np.array([1.8318326], dtype=np.float32)
+    work_dir = tmp_path / "native-dense-solve-precision-session"
+    pressures = {}
     with MetalNativeStandardSession.create_session(
         geometry_buffers=_tiny_geometry_buffers(),
-        work_dir=tmp_path / "native-resident-assembly-solve-session",
-        session_id="native-resident-assembly-solve-test",
+        work_dir=work_dir,
+        session_id="native-dense-solve-precision-test",
     ) as session:
         assembly = session.assemble_standard_neumann_batch(
             frequency_hz,
             k_real,
             neumann,
-            operation_id="resident-batch-assembly",
+            operation_id="batch-assembly",
         )[0]
-        solved = session.assemble_solve_standard_neumann_batch(
-            frequency_hz,
-            k_real,
-            neumann,
-            operation_id="resident-batch-assembly-solve",
-        )[0]
+        matrix, rhs = _read_complex_assembly(assembly)
+        exact = np.linalg.solve(matrix.astype(np.complex128), rhs.astype(np.complex128))
 
-    matrix = np.fromfile(assembly.matrix_real_f32, dtype="<f4").reshape(
-        assembly.matrix_shape
-    ) + 1j * np.fromfile(assembly.matrix_imag_f32, dtype="<f4").reshape(
-        assembly.matrix_shape
-    )
-    rhs = np.fromfile(assembly.rhs_real_f32, dtype="<f4") + 1j * np.fromfile(
-        assembly.rhs_imag_f32,
-        dtype="<f4",
-    )
-    expected = np.linalg.solve(matrix, rhs).astype(np.complex64)
-    pressure = np.fromfile(solved.pressure_real_f32, dtype="<f4") + 1j * np.fromfile(
-        solved.pressure_imag_f32,
-        dtype="<f4",
-    )
-    result = json.loads(
-        (
-            tmp_path
-            / "native-resident-assembly-solve-session"
-            / "resident-batch-assembly-solve"
-            / "assembly-solve-batch-result.json"
-        ).read_text(encoding="utf-8")
-    )
+        for dtype, lapack in (("float32", "cgesv"), ("float64", "zgesv")):
+            monkeypatch.setenv("HORNLAB_METAL_BEM_NATIVE_DENSE_SOLVE_DTYPE", dtype)
+            solved = session.assemble_solve_standard_neumann_batch(
+                frequency_hz,
+                k_real,
+                neumann,
+                operation_id=f"{dtype}-assembly-solve",
+            )[0]
+            pressure = np.fromfile(
+                solved.pressure_real_f32, dtype="<f4"
+            ) + 1j * np.fromfile(solved.pressure_imag_f32, dtype="<f4")
+            result = json.loads(
+                (
+                    work_dir / f"{dtype}-assembly-solve" / "assembly-solve-batch-result.json"
+                ).read_text(encoding="utf-8")
+            )
 
-    assert result["op"] == "assemble_solve_standard_neumann_batch_result"
-    assert result["implementation"] == (
-        "swift_native_resident_metal_assembly_accelerate_solve_batch"
-    )
-    assert result["resident_reuse"]["duffy_reduction_plan"] is True
-    assert solved.lapack_info == 0
-    assert solved.assembly_s > 0.0
-    assert solved.dense_solve_s > 0.0
-    assert np.linalg.norm(pressure - expected) / np.linalg.norm(expected) < 1e-5
+            assert result["op"] == "assemble_solve_standard_neumann_batch_result"
+            assert result["implementation"] == (
+                "swift_native_resident_metal_assembly_accelerate_solve_batch"
+            )
+            assert result["resident_reuse"]["duffy_reduction_plan"] is True
+            case_result = result["cases"][0]
+            assert case_result["solve_implementation"] == f"accelerate_lapack_{lapack}"
+            assert case_result["dense_solve_dtype"] == dtype
+            assert "dense_solve_refine_iterations" not in case_result
+            assert "dense_solve_refine_residual_rel" not in case_result
+            assert solved.lapack_info == 0
+            assert solved.assembly_s > 0.0
+            assert solved.dense_solve_s > 0.0
+            assert np.linalg.norm(pressure - exact) / np.linalg.norm(exact) < 1e-5
+            pressures[dtype] = pressure
+
+    gap = np.linalg.norm(pressures["float64"] - pressures["float32"])
+    assert gap / np.linalg.norm(pressures["float32"]) < 1e-4
 
 
 def test_native_executable_dense_solve_iterative_refinement(
@@ -3323,125 +3234,6 @@ def test_native_executable_dense_solve_iterative_refinement(
     ).max() / np.abs(rhs).max()
     assert measured <= max(5.0e-6, 10.0 * residual_rel)
     assert np.linalg.norm(pressure - exact) / np.linalg.norm(exact) < 1e-4
-
-
-def test_native_executable_float64_dense_solve_matches_numpy(
-    monkeypatch,
-    tmp_path,
-):
-    status = discover_native_runtime(run_smoke_test=True)
-    if not status.available:
-        pytest.skip(
-            "Swift/Metal native helper unavailable: "
-            + "; ".join(status.unavailable_reasons)
-        )
-
-    # float64 (zgesv) factor/solve of the float32-assembled system, narrowed
-    # back to f32. Must match np.linalg.solve in complex128 to a tolerance much
-    # tighter than the float32 path (bounded only by the f32-narrowed output),
-    # and the per-case diagnostics must report dense_solve_dtype == "float64".
-    monkeypatch.setenv("HORNLAB_METAL_BEM_NATIVE_ASSEMBLY_MODE", "corrected")
-    monkeypatch.setenv("HORNLAB_METAL_BEM_NATIVE_DENSE_SOLVE_DTYPE", "float64")
-    monkeypatch.delenv("HORNLAB_METAL_BEM_NATIVE_DENSE_SOLVE_REFINE", raising=False)
-    monkeypatch.delenv("HORNLAB_METAL_BEM_NATIVE_DUFFY_MODE", raising=False)
-    neumann = np.array([[1.0 + 0.0j, 0.0 + 0.5j]], dtype=np.complex64)
-    frequency_hz = np.array([100.0], dtype=np.float64)
-    k_real = np.array([1.8318326], dtype=np.float32)
-    with MetalNativeStandardSession.create_session(
-        geometry_buffers=_tiny_geometry_buffers(),
-        work_dir=tmp_path / "native-float64-session",
-        session_id="native-float64-test",
-    ) as session:
-        assembly = session.assemble_standard_neumann_batch(
-            frequency_hz,
-            k_real,
-            neumann,
-            operation_id="float64-batch-assembly",
-        )[0]
-        solved = session.assemble_solve_standard_neumann_batch(
-            frequency_hz,
-            k_real,
-            neumann,
-            operation_id="float64-batch-assembly-solve",
-        )[0]
-
-    matrix = np.fromfile(assembly.matrix_real_f32, dtype="<f4").reshape(
-        assembly.matrix_shape
-    ) + 1j * np.fromfile(assembly.matrix_imag_f32, dtype="<f4").reshape(
-        assembly.matrix_shape
-    )
-    rhs = np.fromfile(assembly.rhs_real_f32, dtype="<f4") + 1j * np.fromfile(
-        assembly.rhs_imag_f32,
-        dtype="<f4",
-    )
-    pressure = np.fromfile(solved.pressure_real_f32, dtype="<f4") + 1j * np.fromfile(
-        solved.pressure_imag_f32,
-        dtype="<f4",
-    )
-    result = json.loads(
-        (
-            tmp_path
-            / "native-float64-session"
-            / "float64-batch-assembly-solve"
-            / "assembly-solve-batch-result.json"
-        ).read_text(encoding="utf-8")
-    )
-    case_result = result["cases"][0]
-    assert solved.lapack_info == 0
-    assert case_result["solve_implementation"] == "accelerate_lapack_zgesv"
-    assert case_result["dense_solve_dtype"] == "float64"
-    # No iterative refinement runs on the float64 path; its bookkeeping keys must
-    # be absent (the plan explicitly skips refinement for float64).
-    assert "dense_solve_refine_iterations" not in case_result
-    assert "dense_solve_refine_residual_rel" not in case_result
-    exact = np.linalg.solve(matrix.astype(np.complex128), rhs.astype(np.complex128))
-    assert np.linalg.norm(pressure - exact) / np.linalg.norm(exact) < 1e-5
-
-
-def test_native_executable_float64_and_float32_dense_solve_agree(
-    monkeypatch,
-    tmp_path,
-):
-    status = discover_native_runtime(run_smoke_test=True)
-    if not status.available:
-        pytest.skip(
-            "Swift/Metal native helper unavailable: "
-            + "; ".join(status.unavailable_reasons)
-        )
-
-    # The float32 and float64 paths solve the SAME assembled operator; on a
-    # well-conditioned case they must agree to ~f32 tolerance (the float64
-    # output is narrowed back to f32, so the gap is bounded by f32 rounding).
-    monkeypatch.setenv("HORNLAB_METAL_BEM_NATIVE_ASSEMBLY_MODE", "corrected")
-    monkeypatch.delenv("HORNLAB_METAL_BEM_NATIVE_DENSE_SOLVE_REFINE", raising=False)
-    monkeypatch.delenv("HORNLAB_METAL_BEM_NATIVE_DUFFY_MODE", raising=False)
-    neumann = np.array([[1.0 + 0.0j, 0.0 + 0.5j]], dtype=np.complex64)
-    frequency_hz = np.array([100.0], dtype=np.float64)
-    k_real = np.array([1.8318326], dtype=np.float32)
-
-    def _solve(dtype: str, label: str) -> np.ndarray:
-        monkeypatch.setenv("HORNLAB_METAL_BEM_NATIVE_DENSE_SOLVE_DTYPE", dtype)
-        with MetalNativeStandardSession.create_session(
-            geometry_buffers=_tiny_geometry_buffers(),
-            work_dir=tmp_path / f"native-agree-{label}-session",
-            session_id=f"native-agree-{label}-test",
-        ) as session:
-            solved = session.assemble_solve_standard_neumann_batch(
-                frequency_hz,
-                k_real,
-                neumann,
-                operation_id=f"agree-{label}-batch-assembly-solve",
-            )[0]
-        return np.fromfile(
-            solved.pressure_real_f32, dtype="<f4"
-        ) + 1j * np.fromfile(solved.pressure_imag_f32, dtype="<f4")
-
-    pressure_f32 = _solve("float32", "f32")
-    pressure_f64 = _solve("float64", "f64")
-    assert np.all(np.isfinite(pressure_f32))
-    assert np.all(np.isfinite(pressure_f64))
-    rel = np.linalg.norm(pressure_f64 - pressure_f32) / np.linalg.norm(pressure_f32)
-    assert rel < 1e-4
 
 
 def test_native_executable_chief_points_diagnostics(monkeypatch, tmp_path):
@@ -3522,6 +3314,8 @@ def test_native_executable_chief_off_matches_plain_solve(monkeypatch, tmp_path):
         )
 
     monkeypatch.setenv("HORNLAB_METAL_BEM_NATIVE_ASSEMBLY_MODE", "corrected")
+    # The default kernel's atomic sums differ in the last bit from run to run.
+    monkeypatch.setenv("HORNLAB_METAL_BEM_NATIVE_REGULAR_ASSEMBLY_IMPL", "entrywise")
     monkeypatch.setenv("HORNLAB_METAL_BEM_NATIVE_FIELD_MODE", "optimized")
     monkeypatch.setenv("HORNLAB_METAL_BEM_NATIVE_DENSE_SOLVE_DTYPE", "float32")
     neumann = np.array([[1.0 + 0.0j, 0.0 + 0.0j, 0.0 + 0.0j]], dtype=np.complex64)
@@ -3546,6 +3340,12 @@ def test_native_executable_chief_off_matches_plain_solve(monkeypatch, tmp_path):
             source_tags=[2],
             impedance_source_tag=2,
         )[0]
+        plain = session.assemble_solve_standard_neumann_batch(
+            frequency_hz,
+            k_real,
+            neumann,
+            operation_id="resident-plain",
+        )[0]
 
     pressure = np.fromfile(solved.pressure_real_f32, dtype="<f4") + 1j * np.fromfile(
         solved.pressure_imag_f32,
@@ -3553,6 +3353,9 @@ def test_native_executable_chief_off_matches_plain_solve(monkeypatch, tmp_path):
     )
     assert solved.lapack_info == 0
     assert np.all(np.isfinite(pressure))
+    assert np.linalg.norm(pressure) > 0.0
+    for name in ("pressure_real_f32", "pressure_imag_f32"):
+        assert getattr(solved, name).read_bytes() == getattr(plain, name).read_bytes()
     # The default square-LU path (cgesv), not the CHIEF least-squares path.
     assert solved.diagnostics["solve_implementation"] == "accelerate_lapack_cgesv"
     assert "chief_points" not in solved.diagnostics

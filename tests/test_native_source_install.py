@@ -1,5 +1,6 @@
 """Source-only runtime preparation without compiling Swift or using Metal."""
 
+import hashlib
 import json
 import os
 import subprocess
@@ -92,6 +93,15 @@ def test_source_preparation_runs_binary_directly_and_preserves_output(
     assert status.available, status.reasons
     assert status.helper_executable_path == binary
     assert status.helper_source == "swift-package"
+    if operation == "one_shot":
+        # Results name the helper that was built, not the Swift that built it.
+        assert native._native_runtime_identity(status) == {
+            "helper": {
+                "name": "HornlabMetalBemNative", "source": "swift-package",
+                "sha256": hashlib.sha256(helper_body.encode()).hexdigest(),
+            },
+            "swift": None,
+        }
     build = json.loads(build_log.read_text())
     assert build["pid"] == build["pgid"]
     assert build["args"] == [
