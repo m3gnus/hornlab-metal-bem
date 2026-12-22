@@ -260,28 +260,44 @@ _FIXTURES = Path(__file__).parent / "fixtures"
 
 def _native_operator(tmp_path, vertices, triangles, k, *, symmetry_plane=None,
                      name="operator", drives=None):
-    """Native fused matrix and RHS operator (one column per unit DP0 drive)."""
+    """Native fused matrix and RHS operator (one column per unit DP0 drive).
+
+    One call assembles the matrix and the first column. The other columns come
+    from one multi-source solve, which integrates the operator once for all of
+    them: its float32 surface traces solve A p = rhs, so rhs = A p.
+    """
     vertices = np.asarray(vertices, float)
     triangles = np.asarray(triangles)
     buffers = _geometry_buffers_from_mesh(
         vertices.T, triangles, np.ones(len(triangles), np.int32),
     )
-    drives = np.eye(len(triangles), dtype=np.complex64) if drives is None else drives
-    columns = []
+    drives = np.eye(len(triangles)) if drives is None else np.asarray(drives)
+    drives = drives.astype(np.complex64)
     with MetalNativeStandardSession.create_session(
         geometry_buffers=buffers, work_dir=tmp_path / name, session_id=name,
         symmetry_plane=symmetry_plane, check_open_edges=False,
     ) as session:
-        for q in drives:
-            assembled = session.assemble_standard_neumann(
-                100., k, np.asarray(q, np.complex64), formulation="burton_miller",
-            )
-            columns.append(_complex_files(
-                assembled.rhs_real_f32, assembled.rhs_imag_f32, assembled.rhs_shape,
-            ))
+        assembled = session.assemble_standard_neumann(
+            100., k, drives[0], formulation="burton_miller",
+        )
         matrix = _complex_files(
             assembled.matrix_real_f32, assembled.matrix_imag_f32, assembled.matrix_shape,
         )
+        columns = [_complex_files(
+            assembled.rhs_real_f32, assembled.rhs_imag_f32, assembled.rhs_shape,
+        )]
+        if len(drives) > 1:
+            [solved] = session.assemble_solve_evaluate_standard_neumann_batch(
+                [100.], [k], drives[:1], np.array([[0.], [0.], [10.]]),
+                formulation="burton_miller", extra_neumann_dp0=drives[1:, None],
+            )
+            assert len(solved.extra_sources) == len(drives) - 1
+            columns += [
+                matrix @ _complex_files(
+                    source.pressure_real_f32, source.pressure_imag_f32, source.pressure_shape,
+                )
+                for source in solved.extra_sources
+            ]
     return matrix, np.array(columns).T
 
 

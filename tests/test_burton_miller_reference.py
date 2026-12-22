@@ -193,10 +193,14 @@ def test_full_half_quarter_symmetry_fields_agree():
         used, inverse = np.unique(tri, return_inverse=True)
         verts, tri = vertices[used], inverse.reshape(-1, 3)
         q = 1j*k*np.ones(len(tri))
-        blocks = assemble_burton_miller_reference(
-            verts, tri, q, k, symmetry_plane=mode, quadrature_order=3,
-        )
-        p = np.linalg.solve(blocks.lhs, blocks.rhs)
+        if mode is None:
+            blocks = _sphere_blocks(k)  # no vertex is dropped or renumbered
+            assert np.array_equal(verts, vertices) and np.array_equal(tri, triangles)
+        else:
+            blocks = assemble_burton_miller_reference(
+                verts, tri, q, k, symmetry_plane=mode, quadrature_order=3,
+            )
+        p = np.linalg.solve(blocks.lhs, blocks.rhs_operator @ q)
         fields.append(evaluate_burton_miller_exterior(
             verts, tri, p, q, np.array([[.4, .3, 3.]]), k,
             symmetry_plane=mode,
