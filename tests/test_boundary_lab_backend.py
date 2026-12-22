@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import threading
 from types import SimpleNamespace
 
 import numpy as np
@@ -330,6 +331,39 @@ def test_boundary_lab_solve_stream_resets_stop_flag_between_streams():
     assert session._stop is False
 
 
+def test_a_stopped_stream_does_not_stop_the_next_one(monkeypatch):
+    """Stopping ends the running stream only; the session can solve again."""
+    import hornlab_metal_bem
+
+    first_row_read = threading.Event()
+    continued = []
+
+    def solve(mesh, sources, config, frequencies_hz):
+        row = {
+            "observation_planes": ["horizontal", "vertical"],
+            "observation_angles_deg": np.asarray([-45.0, 0.0, 45.0]),
+            "observation_pressure_complex": np.ones((2, 3), dtype=np.complex64),
+        }
+        first = config.on_frequency_result(0, 100.0, row)
+        assert first_row_read.wait(5)
+        continued.append((first, config.on_frequency_result(1, 200.0, row)))
+
+    monkeypatch.setattr(hornlab_metal_bem, "solve_multi_source", solve)
+    session = create_backend().create_session(
+        {"config": {"mesh_file": "m.msh"}, "frequencies_hz": [100.0, 200.0]}
+    )
+
+    stopped = session.solve_stream()
+    assert next(stopped).freq_hz == 100.0
+    session.stop()
+    first_row_read.set()
+    assert list(stopped) == []
+    assert continued == [(True, False)]
+
+    assert [row.freq_hz for row in session.solve_stream()] == [100.0, 200.0]
+    assert continued[1] == (True, True)
+
+
 def test_boundary_lab_session_streams_channel_basis_from_multi_source(monkeypatch):
     import hornlab_metal_bem
 
@@ -394,6 +428,68 @@ def test_boundary_lab_session_streams_channel_basis_from_multi_source(monkeypatc
     assert captured["sources"][1][7] == pytest.approx(10.0 ** (6.0 / 20.0))
     assert result.channel_names.tolist() == ["HF", "LF"]
     assert result.horizontal_pressure.shape == (2, 3)
+
+
+def test_streamed_channels_are_summed_with_their_own_delay(monkeypatch):
+    """The summed curves, worked out by hand from the two channel fields.
+
+    1 ms at 250 Hz is a quarter turn, so on the conjugated basis the sum is
+    conj(HF) - i conj(LF). Swapping the channels or the sign of the delay
+    changes the level at every angle.
+    """
+    import hornlab_metal_bem
+
+    lf = np.asarray(
+        [[1.0 + 0.5j, 2.0 - 1.0j, 0.4 + 1.2j], [0.7 - 0.2j, 1.5 + 0.3j, -0.6 + 0.9j]],
+        dtype=np.complex64,
+    )
+    hf = np.asarray(
+        [[0.3 - 0.8j, 1.1 + 0.6j, -0.5 + 0.2j], [0.9 + 0.4j, 0.2 - 1.3j, 0.8 + 0.1j]],
+        dtype=np.complex64,
+    )
+
+    def solve(mesh, sources, config, frequencies_hz):
+        config.on_frequency_result(
+            0,
+            250.0,
+            {
+                "observation_planes": ["horizontal", "vertical"],
+                "observation_angles_deg": np.asarray([-45.0, 0.0, 45.0]),
+                "source_results": [
+                    {"observation_pressure_complex": lf if 7 in source else hf}
+                    for source in sources
+                ],
+            },
+        )
+
+    monkeypatch.setattr(hornlab_metal_bem, "solve_multi_source", solve)
+    config = SimpleNamespace(
+        mesh_file="waveguide.msh",
+        radiators=(
+            SimpleNamespace(name="woofer", tag=7, channel="LF"),
+            SimpleNamespace(name="tweeter", tag=8, channel="HF"),
+        ),
+        channels=(
+            SimpleNamespace(name="LF", delay_ms=1.0),
+            SimpleNamespace(name="HF"),
+        ),
+    )
+    session = create_backend().create_session(
+        SimpleNamespace(config=config, frequencies_hz=np.asarray([250.0]))
+    )
+    (result,) = list(session.solve_stream())
+
+    rows = {name: i for i, name in enumerate(result.channel_names.tolist())}
+    assert set(rows) == {"LF", "HF"}
+    for name, field in (("LF", lf), ("HF", hf)):
+        np.testing.assert_allclose(result.horizontal_pressure[rows[name]], np.conj(field[0]))
+        np.testing.assert_allclose(result.vertical_pressure[rows[name]], np.conj(field[1]))
+    spl = 20.0 * np.log10(np.abs(np.conj(hf) - 1j * np.conj(lf)) / 20e-6)
+    np.testing.assert_allclose(result.horizontal_spl_db, spl[0], atol=1e-4)
+    np.testing.assert_allclose(result.vertical_spl_db, spl[1], atol=1e-4)
+    # Both planes are normalised to the horizontal on-axis level.
+    np.testing.assert_allclose(result.horizontal_spl_norm_db, spl[0] - spl[0, 1], atol=1e-4)
+    np.testing.assert_allclose(result.vertical_spl_norm_db, spl[1] - spl[0, 1], atol=1e-4)
 
 
 def test_drive_delay_uses_positive_phase_for_lagging_channel():

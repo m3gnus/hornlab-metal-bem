@@ -15,7 +15,9 @@ def test_close_waits_for_worker_and_replacement_cannot_revive_it(monkeypatch, cl
     closing = threading.Event()
     closed = threading.Event()
     replacement_started = threading.Event()
+    finish_replacement = threading.Event()
     callback_results = []
+    replacement_rows = []
     calls = []
 
     def solve(mesh, sources, config, frequencies_hz):
@@ -26,6 +28,8 @@ def test_close_waits_for_worker_and_replacement_cannot_revive_it(monkeypatch, cl
             callback_results.append(config.on_frequency_result(1, 200.0, {}))
         else:
             replacement_started.set()
+            assert finish_replacement.wait(5)
+            callback_results.append(config.on_frequency_result(1, 200.0, {}))
 
     monkeypatch.setattr(api, "solve_multi_source", solve)
     monkeypatch.setattr(bl, "solve_config_from_boundary_lab", lambda cfg, **kw: (SimpleNamespace(**kw), None))
@@ -43,7 +47,7 @@ def test_close_waits_for_worker_and_replacement_cannot_revive_it(monkeypatch, cl
 
     closer = threading.Thread(target=close)
     replacement = session.solve_stream()
-    reader = threading.Thread(target=lambda: list(replacement))
+    reader = threading.Thread(target=lambda: replacement_rows.extend(replacement))
     closer.start()
     try:
         assert closing.wait(1)
@@ -53,15 +57,20 @@ def test_close_waits_for_worker_and_replacement_cannot_revive_it(monkeypatch, cl
         assert not replacement_started.wait(0.05)
         release.set()
         closer.join(2)
-        reader.join(2)
         assert not closer.is_alive()
-        assert not reader.is_alive()
         assert callback_results == [False]
-        assert replacement_started.is_set()
-        # A late close of the first stream cannot cancel its replacement.
+        assert replacement_started.wait(2)
+        # A late close of the first stream, while its replacement is between
+        # two rows, cannot cancel the replacement.
         first.close()
+        finish_replacement.set()
+        reader.join(2)
+        assert not reader.is_alive()
+        assert callback_results == [False, True]
+        assert replacement_rows == ["row", "row"]
     finally:
         release.set()
+        finish_replacement.set()
         closer.join(2)
         if reader.ident is not None:
             reader.join(2)
