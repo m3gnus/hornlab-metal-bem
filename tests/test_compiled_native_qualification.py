@@ -16,6 +16,7 @@ The request builders also run on every platform through
 """
 
 import base64
+from functools import lru_cache
 
 import numpy as np
 import pytest
@@ -360,6 +361,12 @@ def solve(request, formulation, **kwargs):
     return api.solve_compiled(request, native_formulation=formulation, complex_k_shift=0.0, **kwargs)
 
 
+@lru_cache(maxsize=None)
+def single_sphere_result(formulation):
+    """The full driven sphere, solved once per formulation; do not modify it."""
+    return solve(single_sphere(), formulation)
+
+
 def even(result, key):
     """The even drive of the full model: every port at once (sum of columns)."""
     return result.quantities[key].values.sum(axis=1)
@@ -368,7 +375,7 @@ def even(result, key):
 @pytest.mark.slow
 def test_oscillating_sphere_transducer_against_analytic_dipole(formulation):
     native()
-    result = solve(single_sphere(), formulation)
+    result = single_sphere_result(formulation)
     q = result.quantities
     for f, freq in enumerate(FREQUENCIES):
         w = 2 * np.pi * freq
@@ -390,10 +397,12 @@ def test_oscillating_sphere_transducer_against_analytic_dipole(formulation):
         np.testing.assert_allclose(q["p"].values[f, 0], p_ref, rtol=0.06)
 
 
+# Independent of the formulation, so one is enough.
 @pytest.mark.slow
+@pytest.mark.parametrize("formulation", ["standard"], indirect=True)
 def test_positive_time_phasor_is_the_conjugate(formulation):
     native()
-    neg = solve(single_sphere(), formulation)
+    neg = single_sphere_result(formulation)
     pos = solve(single_sphere("exp(+i omega t)"), formulation)
     for key in ("p", "z", "u", "i"):
         np.testing.assert_allclose(
@@ -421,7 +430,7 @@ def assert_reduced_matches_full(reduced, full, rtol=2e-3):
 def test_cut_half_driver_matches_full_sphere(formulation):
     native()
     reduced = solve(half_sphere_x(), formulation)
-    full = solve(single_sphere(), formulation)
+    full = single_sphere_result(formulation)
     assert_reduced_matches_full(reduced, full)
 
 
@@ -506,7 +515,9 @@ def test_coupled_pair_with_shorted_undriven_driver(formulation):
     np.testing.assert_allclose(lhs, -z.values[:, 1, 0] * u[:, 0], rtol=1e-6)
 
 
+# Independent of the formulation, so one is enough.
 @pytest.mark.slow
+@pytest.mark.parametrize("formulation", ["standard"], indirect=True)
 def test_colliding_tags_across_meshes_match_merged_mesh(formulation):
     native()
     split = solve(two_meshes(True), formulation)

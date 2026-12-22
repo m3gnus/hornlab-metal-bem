@@ -156,6 +156,7 @@ def _probe_config(**overrides) -> metal_bem.SolveConfig:
 
 @pytest.mark.slow
 def test_ground_plane_equals_an_explicitly_mirrored_two_body_solve():
+    """Same field as body plus image, for the power of the one real body."""
     _require_native()
     single, doubled = _single_and_doubled()
 
@@ -171,47 +172,26 @@ def test_ground_plane_equals_an_explicitly_mirrored_two_body_solve():
         atol=1.0e-12,
     )
 
-
-@pytest.mark.slow
-def test_ground_plane_actually_changes_the_field():
-    """Guard against a silently inert image: a no-op would read 0 dB here."""
-    _require_native()
-    single, _doubled = _single_and_doubled()
-
-    ground = metal_bem.solve_frequencies(
-        single, FREQUENCIES, _probe_config(ground_plane="xy")
-    )
-    free = metal_bem.solve_frequencies(single, FREQUENCIES, _probe_config())
-
-    delta_db = 20.0 * np.log10(
-        np.abs(ground.pressure_complex) / np.abs(free.pressure_complex)
-    )
-    # The probe set straddles a full interference pattern, so it must show both
-    # reinforcement and cancellation, not a uniform offset.
-    assert delta_db.max() > 4.0
-    assert delta_db.min() < -2.0
-
-
-@pytest.mark.slow
-def test_ground_plane_counts_the_driven_surface_once():
-    """A mirror-reduced mesh is N copies of a body; a grounded mesh is one."""
-    _require_native()
-    single, doubled = _single_and_doubled()
-
-    ground = metal_bem.solve_frequencies(
-        single, FREQUENCIES, _probe_config(ground_plane="xy")
-    )
-    image = metal_bem.solve_frequencies(doubled, FREQUENCIES, _probe_config())
-
+    # A mirror-reduced mesh is N copies of a body; a grounded mesh is one. The
+    # doubled mesh drives two bodies, so applying the symmetry path's x2 here
+    # would make these equal instead of halved.
     assert ground.radiated_power_surface_w is not None
     assert image.radiated_power_surface_w is not None
-    # The doubled mesh drives two bodies. Applying the symmetry path's x2 here
-    # would make these equal instead of halved.
     np.testing.assert_allclose(
         ground.radiated_power_surface_w,
         image.radiated_power_surface_w / 2.0,
         rtol=1.0e-4,
     )
+
+    # Against the body alone in free space. The probe set straddles a full
+    # interference pattern, so it must show both reinforcement and
+    # cancellation, not a uniform offset.
+    free = metal_bem.solve_frequencies(single, FREQUENCIES, _probe_config())
+    delta_db = 20.0 * np.log10(
+        np.abs(ground.pressure_complex) / np.abs(free.pressure_complex)
+    )
+    assert delta_db.max() > 4.0
+    assert delta_db.min() < -2.0
 
 
 @pytest.mark.slow

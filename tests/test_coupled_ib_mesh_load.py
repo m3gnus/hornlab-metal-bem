@@ -14,9 +14,6 @@ from hornlab_metal_bem.metal.geometry import (
     validate_native_infinite_baffle_aperture,
 )
 
-config_builder = pytest.importorskip("hornlab_mesher.config_builder")
-build_from_config = config_builder.build_from_config
-
 
 def _ib_config(quadrants: int) -> dict:
     return {
@@ -44,19 +41,33 @@ def _ib_config(quadrants: int) -> dict:
     }
 
 
+@pytest.fixture(scope="module")
+def coupled_ib_mesh(tmp_path_factory):
+    """Build each mesher output once; tests read it and write their own copies."""
+    config_builder = pytest.importorskip("hornlab_mesher.config_builder")
+    built = {}
+
+    def build(quadrants: int = 1234):
+        if quadrants not in built:
+            built[quadrants] = config_builder.build_from_config(
+                _ib_config(quadrants),
+                tmp_path_factory.mktemp("coupled-ib") / f"coupled-ib-{quadrants}.msh",
+            )
+        return built[quadrants]
+
+    return build
+
+
 @pytest.mark.parametrize(
     ("quadrants", "native_symmetry_plane"),
     [(1234, None), (1, "yz+xz")],
 )
 def test_load_mesh_accepts_mesher_coupled_ib_with_validation(
-    tmp_path: Path,
+    coupled_ib_mesh,
     quadrants: int,
     native_symmetry_plane: str | None,
 ) -> None:
-    result = build_from_config(
-        _ib_config(quadrants),
-        tmp_path / f"coupled-ib-{quadrants}.msh",
-    )
+    result = coupled_ib_mesh(quadrants)
 
     assert result.metadata["apertureTag"] == 12
     assert result.native_symmetry_plane == native_symmetry_plane
@@ -99,10 +110,10 @@ def test_load_mesh_accepts_mesher_coupled_ib_with_validation(
 
 
 def test_public_solve_propagates_mesher_mouth_aperture_into_native_config(
-    tmp_path: Path,
+    coupled_ib_mesh,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    result = build_from_config(_ib_config(1234), tmp_path / "coupled-ib.msh")
+    result = coupled_ib_mesh()
     sentinel = object()
     seen: dict[str, object] = {}
 
@@ -126,9 +137,9 @@ def test_public_solve_propagates_mesher_mouth_aperture_into_native_config(
 
 
 def test_load_mesh_rejects_explicit_tag_conflicting_with_mouth_aperture(
-    tmp_path: Path,
+    coupled_ib_mesh,
 ) -> None:
-    result = build_from_config(_ib_config(1234), tmp_path / "coupled-ib.msh")
+    result = coupled_ib_mesh()
 
     with pytest.raises(MeshError, match="conflicts with canonical mouth_aperture"):
         load_mesh(result.mesh_path, scale=1.0, aperture_tag=2)
@@ -162,9 +173,11 @@ def test_raw_tag_12_without_canonical_name_does_not_enable_coupled_ib(
     assert loaded.coupled_ib_aperture_tag is None
 
 
-def test_load_mesh_rejects_inverse_coupled_ib_winding(tmp_path: Path) -> None:
+def test_load_mesh_rejects_inverse_coupled_ib_winding(
+    tmp_path: Path, coupled_ib_mesh,
+) -> None:
     meshio = pytest.importorskip("meshio")
-    result = build_from_config(_ib_config(1234), tmp_path / "coupled-ib.msh")
+    result = coupled_ib_mesh()
     mesh = meshio.read(result.mesh_path)
     triangles = np.asarray(mesh.cells_dict["triangle"], dtype=np.int32)
     tags = np.asarray(mesh.cell_data_dict["gmsh:physical"]["triangle"], dtype=np.int32)
@@ -188,9 +201,11 @@ def test_load_mesh_rejects_inverse_coupled_ib_winding(tmp_path: Path) -> None:
         )
 
 
-def test_load_mesh_rejects_legacy_plus_z_coupled_ib_aperture(tmp_path: Path) -> None:
+def test_load_mesh_rejects_legacy_plus_z_coupled_ib_aperture(
+    tmp_path: Path, coupled_ib_mesh,
+) -> None:
     meshio = pytest.importorskip("meshio")
-    result = build_from_config(_ib_config(1234), tmp_path / "coupled-ib.msh")
+    result = coupled_ib_mesh()
     mesh = meshio.read(result.mesh_path)
     triangles = np.asarray(mesh.cells_dict["triangle"], dtype=np.int32)
     tags = np.asarray(mesh.cell_data_dict["gmsh:physical"]["triangle"], dtype=np.int32)

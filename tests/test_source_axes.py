@@ -7,6 +7,7 @@ the observation frame. ``source_axes=None`` is the unchanged legacy path.
 from __future__ import annotations
 
 from dataclasses import replace
+from functools import lru_cache
 from types import SimpleNamespace
 
 import numpy as np
@@ -290,15 +291,28 @@ def _solve(mesh, **overrides):
     return metal_bem.solve_frequencies(mesh, _FREQS, config)
 
 
+def _solve_along_z(z):
+    from test_multi_source_parity import _two_cap_sphere_mesh
+
+    return _solve(
+        _two_cap_sphere_mesh(),
+        velocity_sources={2: 1.0},
+        source_motion="axial",
+        source_axes={2: (0, 0, z)},
+    )
+
+
+@lru_cache(maxsize=1)
+def _unit_z_result():
+    """The +z unit axis, solved once; do not modify it."""
+    return _solve_along_z(1)
+
+
 @pytest.mark.slow
 def test_polarity_flip_negates_the_field():
     _require_native()
-    from test_multi_source_parity import _two_cap_sphere_mesh
-
-    mesh = _two_cap_sphere_mesh()
-    kw = dict(velocity_sources={2: 1.0}, source_motion="axial")
-    up = _solve(mesh, source_axes={2: (0, 0, 1)}, **kw)
-    down = _solve(mesh, source_axes={2: (0, 0, -1)}, **kw)
+    up = _unit_z_result()
+    down = _solve_along_z(-1)
     np.testing.assert_allclose(
         down.pressure_complex, -up.pressure_complex, **_TOL
     )
@@ -312,12 +326,8 @@ def test_polarity_flip_negates_the_field():
 @pytest.mark.parametrize("magnitude", [1e200, np.nextafter(0.0, 1.0)])
 def test_extreme_axis_scale_matches_unit_axis_field(magnitude):
     _require_native()
-    from test_multi_source_parity import _two_cap_sphere_mesh
-
-    mesh = _two_cap_sphere_mesh()
-    kw = {"velocity_sources": {2: 1.0}, "source_motion": "axial"}
-    unit = _solve(mesh, source_axes={2: (0, 0, 1)}, **kw)
-    scaled = _solve(mesh, source_axes={2: (0, 0, magnitude)}, **kw)
+    unit = _unit_z_result()
+    scaled = _solve_along_z(magnitude)
     np.testing.assert_allclose(scaled.pressure_complex, unit.pressure_complex, **_TOL)
     np.testing.assert_allclose(
         scaled.surface_pressure_complex, unit.surface_pressure_complex, **_TOL
