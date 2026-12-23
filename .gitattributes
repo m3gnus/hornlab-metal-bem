@@ -1,0 +1,2 @@
+# A checksum covers these bytes, so Windows must not change the line endings.
+tests/fixtures/near_field_golden_pairs.json -text
