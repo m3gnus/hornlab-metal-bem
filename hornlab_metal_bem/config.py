@@ -388,6 +388,9 @@ class SolveConfig:
     velocity_source_callback: Callable[[float], dict[int, complex]] | None = None
     # Experimental Robin boundary condition. Maps physical tag to normalized
     # surface admittance beta = rho*c/Zs; beta=0 is rigid, beta=1 air-matched.
+    # Zs = p / (normal velocity INTO the wall) for e^{-i omega t}, so with the
+    # outward mesh normal dp/dn = -i*k*beta*p and Re(beta) > 0 absorbs. A Zs
+    # published for e^{+j omega t} must be conjugated first.
     impedance_sources: dict[int, complex] = field(default_factory=dict)
     # Frequency-dependent wall admittance. Mirrors velocity_source_callback:
     # called once per solve frequency, returns {tag: beta} that OVERRIDES (for

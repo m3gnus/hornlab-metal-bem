@@ -104,7 +104,7 @@ single row-major `(case_count, n_obs)` field array pair.
   Complex-k solves set this to the physical real `k`.
 - `impedance_sources`: optional object mapping stringified physical tags to
   `[real, imag]` normalized admittance beta values. The helper maps these tags
-  onto DP0 triangles, adds the Robin LHS term `-i*k*V*diag(beta)*P1_to_DP0`,
+  onto DP0 triangles, adds the Robin LHS term `+i*k*V*diag(beta)*P1_to_DP0`,
   and reconstructs total Neumann data for field evaluation.
 
 When `k_imag_f32` is nonzero or `impedance_sources` is present, the optimized

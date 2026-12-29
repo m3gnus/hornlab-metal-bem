@@ -84,15 +84,16 @@ def _total_neumann_from_surface_pressure(
         )
         p_average_imag = p_average_imag + p_values[robin_dofs[:, 2]].imag
         p_average_imag = p_average_imag / np.float32(3.0)
-        i_k = np.complex64(
+        # dp/dn = -i*k*beta*p: outward normal into the air, e^{-i omega t}.
+        minus_i_k = np.complex64(
             complex(
-                -float(k_imag_values[frequency_index]),
-                float(k_real_values[frequency_index]),
+                float(k_imag_values[frequency_index]),
+                -float(k_real_values[frequency_index]),
             )
         )
         robin_beta = beta[robin_faces]
-        coupling_real = i_k.real * robin_beta.real - i_k.imag * robin_beta.imag
-        coupling_imag = i_k.real * robin_beta.imag + i_k.imag * robin_beta.real
+        coupling_real = minus_i_k.real * robin_beta.real - minus_i_k.imag * robin_beta.imag
+        coupling_imag = minus_i_k.real * robin_beta.imag + minus_i_k.imag * robin_beta.real
         correction_real = (
             coupling_real * p_average_real - coupling_imag * p_average_imag
         )

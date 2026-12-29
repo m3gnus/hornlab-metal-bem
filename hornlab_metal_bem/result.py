@@ -36,7 +36,7 @@ class SolveResult:
     ``surface_pressure_complex`` is the optional P1 pressure trace with shape
     ``(F, n_p1_dofs)``. ``surface_neumann_complex`` is the optional *total*
     DP0 outward-normal derivative ``dp/dn`` with shape ``(F, n_dp0_dofs)``;
-    its Robin faces include ``q_driver + i*k*beta*avg(p)``. Both traces use the
+    its Robin faces include ``q_driver - i*k*beta*avg(p)``. Both traces use the
     same :math:`e^{-i\omega t}` convention as ``pressure_complex``.
     """
 
@@ -76,7 +76,7 @@ class SolveResult:
     # Optional total outward-normal pressure derivative q = dp/dn on DP0,
     # shape (F, n_dp0_dofs), in the e^{-i omega t} phase convention. This is
     # the complete exterior-field trace: on Robin faces it includes
-    # q_driver + i*k*beta*avg(p). Populated with surface_pressure_complex when
+    # q_driver - i*k*beta*avg(p). Populated with surface_pressure_complex when
     # SolveConfig.return_surface_traces is true.
     surface_neumann_complex: NDArray[np.complex128] | None = None
 

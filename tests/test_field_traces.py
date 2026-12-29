@@ -170,9 +170,9 @@ def test_total_neumann_reconstruction_adds_only_robin_face_correction():
     pressure_f32 = pressure.astype(np.complex64)
     for index in range(2):
         p_avg = _swift_complex32_average(pressure_f32[index, 1:4])
-        i_k = np.complex64(complex(-float(k_imag[index]), float(k_real[index])))
+        minus_i_k = np.complex64(complex(float(k_imag[index]), -float(k_real[index])))
         correction = _swift_complex32_multiply(
-            _swift_complex32_multiply(i_k, np.complex64(betas[index][8])),
+            _swift_complex32_multiply(minus_i_k, np.complex64(betas[index][8])),
             p_avg,
         )
         expected_robin.append(
@@ -210,8 +210,8 @@ def test_total_neumann_reconstruction_matches_swift_complex32_rounding():
         {8: complex(beta)},
     )
 
-    i_k = np.complex64(complex(-float(k_imag[0]), float(k_real[0])))
-    coupling = _swift_complex32_multiply(i_k, beta)
+    minus_i_k = np.complex64(complex(float(k_imag[0]), -float(k_real[0])))
+    coupling = _swift_complex32_multiply(minus_i_k, beta)
     expected = []
     pressure_f32 = pressure.astype(np.complex64)
     for face_index, dofs in enumerate(local2global):

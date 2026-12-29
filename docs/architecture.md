@@ -244,7 +244,7 @@ config=None)` share the same execution flow:
    surface-pressure reductions. When `return_surface_pressure=True`, it also
    requests solved P1 surface-pressure output from the helper. The
    `return_surface_traces=True` option uses the same output and reconstructs
-   total DP0 Neumann data in Python as `q_driver + i*k*beta*avg(p)` on Robin
+   total DP0 Neumann data in Python as `q_driver - i*k*beta*avg(p)` on Robin
    faces.
 8. Python reads little-endian float32 real/imag result arrays, reshapes them to
    observation planes and angles, computes normalized directivity, accumulates
@@ -284,7 +284,7 @@ assembly only; exterior field evaluation still uses the real acoustic
 wavenumber. `SolveConfig(impedance_sources={tag: beta})` is likewise
 experimental and maps physical tags to normalized admittance
 `beta = rho*c/Zs`. The Robin solve substitutes
-`dp/dn = i*k*beta*p` on those tags, omits prescribed velocity data on the same
+`dp/dn = -i*k*beta*p` on those tags, omits prescribed velocity data on the same
 tags, and evaluates the exterior field with the reconstructed total Neumann
 data. While these flags are active, Python sends extra case metadata and the
 optimized Metal assembly kernels handle the complex-k damping and Robin

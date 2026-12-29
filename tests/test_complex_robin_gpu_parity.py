@@ -128,12 +128,12 @@ def test_impedance_source_callback_end_to_end_distinct_beta(monkeypatch):
             ),
         )
 
-    # The callback overrides the static 0.0: 0.05 below 200 Hz, 0.30 above.
+    # The callback overrides the static 0.0: 0.05 below 200 Hz, 0.60 above.
     result = solve(
-        [180.0, 220.0], 0.0, lambda f: {8: (0.05 if f < 200 else 0.30) + 0j}
+        [180.0, 220.0], 0.0, lambda f: {8: (0.05 if f < 200 else 0.60) + 0j}
     )
     light = solve([180.0, 220.0], 0.05)
-    heavy = solve([220.0], 0.30)
+    heavy = solve([220.0], 0.60)
 
     assert all(d["robin_boundary"] is True for d in result.native_diagnostics)
     assert _complex_rel_l2(result.pressure_complex[0], light.pressure_complex[0]) < 2.0e-4
@@ -275,14 +275,14 @@ def test_chief_matches_complex_k_at_fictitious_resonance():
 
 
 @pytest.mark.slow
-def test_chief_monotonic_in_beta_at_interior_mode():
-    """Cross-feature regression for the documented LF blow-up: on a closed cavity
-    at an exterior-BIE fictitious-eigenvalue frequency, with CHIEF points placed
-    inside the cavity, the on-resonance on-axis pressure magnitude must be
-    NON-INCREASING as a passive wall admittance beta increases. Without the CHIEF
-    cure, increasing beta moves the spurious eigenvalue and produces a
-    non-monotone bump; with CHIEF, more passive admittance can only ever reduce
-    the resonant peak."""
+def test_chief_radiated_power_falls_with_beta_at_interior_mode():
+    """At a fictitious interior frequency, with CHIEF points curing it, a more
+    absorbing wall must radiate less.
+
+    Total radiated power is the quantity that has to fall. The pressure at one
+    point does not: the series solution of this sphere (test_robin_passivity)
+    has the on-axis level RISE by 0.6% from beta = 0 to 0.2 here, and fall only
+    for the reversed, emitting wall."""
     status = discover_native_runtime(run_smoke_test=True)
     if not status.available:
         pytest.skip(
@@ -294,39 +294,24 @@ def test_chief_monotonic_in_beta_at_interior_mode():
     fres, rcond_min, rcond_median = _unit_sphere_fictitious_resonance_hz()
     assert rcond_min < 0.25 * rcond_median
 
-    mesh = _unit_sphere_mesh()
-    observation = metal_bem.ObservationConfig(
-        planes=["probe"],
-        angle_count=2,
-        custom_points={
-            "probe": np.array([[0.0, 0.0, 2.2], [0.6, 0.0, 2.1]], dtype=np.float64)
-        },
-    )
-
-    betas = [0.0, 0.02, 0.05, 0.10, 0.20]
-    amplitudes: list[float] = []
-    for beta in betas:
+    observation = metal_bem.ObservationConfig(distance_m=4.0, sphere_grid=(37, 24))
+    powers: list[float] = []
+    for beta in [0.0, 0.02, 0.05, 0.10, 0.20]:
         result = metal_bem.solve_frequencies(
-            mesh,
+            _unit_sphere_mesh(),
             [fres],
             metal_bem.native_config(
                 velocity_sources={2: 1.0},
                 observation=observation,
-                # Tag 1 is the rigid bulk of the sphere; make it the passive
-                # lossy wall whose admittance we ramp.
+                # Tag 1 is the rigid bulk of the sphere; make it the lossy wall.
                 impedance_sources={1: beta + 0.0j},
                 chief_points=_UNIT_SPHERE_CHIEF_POINTS,
             ),
         )
         assert result.native_diagnostics[0]["robin_boundary"] is True
         assert result.native_diagnostics[0]["chief_points"] is True
-        amplitudes.append(float(np.abs(result.pressure_complex[0, 0, 0])))
+        powers.append(float(result.radiated_power_sphere_w[0]))
 
-    # Strictly non-increasing (a tiny positive tolerance absorbs f32 narrowing).
-    diffs = np.diff(np.asarray(amplitudes))
-    assert np.all(diffs <= 1e-6), (
-        f"on-resonance on-axis |p| not non-increasing in beta at {fres:.1f} Hz: "
-        f"betas={betas} -> |p|={amplitudes}"
-    )
-    # And the constraint must actually bite: max admittance reduces the peak.
-    assert amplitudes[-1] < amplitudes[0]
+    assert np.all(np.diff(powers) < 0.0), powers
+    # The series solution loses 2.0% of the radiated power by beta = 0.2.
+    assert 0.96 < powers[-1] / powers[0] < 0.99, powers

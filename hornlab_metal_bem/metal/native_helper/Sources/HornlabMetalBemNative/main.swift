@@ -1776,6 +1776,17 @@ func robinBetasByTriangle(geom: Geometry, casePayload: [String: Any]) throws -> 
     return betas
 }
 
+/// Coefficient c of the lossy-wall condition dp/dn = c * p.
+///
+/// Time factor e^{-i omega t}; n points out of the body into the air;
+/// beta = rho*c/Zs with Zs = p / (velocity into the wall). The wall then moves
+/// with v_n = -p/Zs, and dp/dn = i*omega*rho*v_n gives c = -i*k*beta, so
+/// Re(beta) > 0 absorbs. The Metal kernels spell the same factor as
+/// c_mul(minusIK, beta).
+func robinCoupling(beta: Complex32, k: Float, kImag: Float) -> Complex32 {
+    return Complex32(re: kImag, im: -k) * beta
+}
+
 func neumannWithRobin(
     geom: Geometry,
     driverNeumann: [Complex32],
@@ -1787,7 +1798,6 @@ func neumannWithRobin(
     guard let robinBetas else {
         return driverNeumann
     }
-    let iK = Complex32(re: -kImag, im: kReal)
     var total = driverNeumann
     for tri in 0..<geom.nTriangles {
         let beta = robinBetas[tri]
@@ -1801,7 +1811,7 @@ func neumannWithRobin(
             re: (pressure[dof0].re + pressure[dof1].re + pressure[dof2].re) / 3.0,
             im: (pressure[dof0].im + pressure[dof1].im + pressure[dof2].im) / 3.0
         )
-        total[tri] = total[tri] + (iK * beta * pAvg)
+        total[tri] = total[tri] + (robinCoupling(beta: beta, k: kReal, kImag: kImag) * pAvg)
     }
     return total
 }
@@ -1868,7 +1878,6 @@ func assembleRegularReference(
     var a = Array(repeating: Complex32.zero, count: n * n)
     var rhs = Array(repeating: Complex32.zero, count: n)
     let imageMasks = symmetryImageMasks(geom.symmetryPlane)
-    let iK = Complex32(re: -kImag, im: k)
 
     for trial in 0..<geom.nTriangles {
         let nnx = geom.normal(trial, 0)
@@ -1877,7 +1886,7 @@ func assembleRegularReference(
         let trialArea = geom.areas[trial]
         let gTrial = neumann[trial]
         let betaTrial = robinBetas?[trial] ?? Complex32.zero
-        let robinCoupling = iK * betaTrial
+        let wallCoupling = robinCoupling(beta: betaTrial, k: k, kImag: kImag)
         let hasRobin = betaTrial.re != 0.0 || betaTrial.im != 0.0
         for test in 0..<geom.nTriangles {
             let jac = (2.0 * geom.areas[test]) * (2.0 * trialArea)
@@ -1946,7 +1955,7 @@ func assembleRegularReference(
                     let col = geom.p1Dof(trial, j)
                     var term = block[i * 3 + j]
                     if hasRobin {
-                        term = term - ((slp[i] * robinCoupling) * Float(1.0 / 3.0))
+                        term = term - ((slp[i] * wallCoupling) * Float(1.0 / 3.0))
                     }
                     a[row * n + col] = a[row * n + col] + term * rowWeight
                 }
@@ -2033,14 +2042,14 @@ func evaluateExteriorReference(
 /// body (the interior null-field property):
 ///
 ///     sum over triangles, images:  D(x_c, y)*p(y) - G(x_c, y)*q(y) = 0,
-///         with  q = g_drv + iK*beta*Pi*p   (the Robin total Neumann data).
+///         with  q = g_drv - iK*beta*Pi*p   (the Robin total Neumann data).
 ///
 /// Moving p to the LHS and g_drv to the RHS, folding Robin exactly as the
-/// boundary rows do (main.swift assembleRegularReference, term -= (slp*iK*beta)/3
+/// boundary rows do (main.swift assembleRegularReference, term += (slp*iK*beta)/3
 /// per P1 column) and the field-side reconstruction neumannWithRobin
-/// (q += iK*beta*pAvg, pAvg = sum_local p/3):
+/// (q -= iK*beta*pAvg, pAvg = sum_local p/3):
 ///
-///     [ D_chief - G_chief*iK*diag(beta)*Pi ] * p  =  G_chief * g_drv
+///     [ D_chief + G_chief*iK*diag(beta)*Pi ] * p  =  G_chief * g_drv
 ///
 /// This is structurally evaluateExteriorReference with the unknown p kept
 /// symbolic: per-P1-DOF D coefficients go into a dense row, sum(G)*g_drv into
@@ -2081,9 +2090,6 @@ func assembleChiefRows(
         count: sourceCount
     )
     let imageMasks = symmetryImageMasks(geom.symmetryPlane)
-    // iK = i*k_complex with the SAME convention as the boundary fold and the
-    // field-side Robin reconstruction (main.swift:1026 / :972).
-    let iK = Complex32(re: -kImag, im: k)
     let third = Float(1.0 / 3.0)
 
     for ci in 0..<m {
@@ -2095,7 +2101,7 @@ func assembleChiefRows(
             let jac = 2.0 * geom.areas[tri]
             let beta = robinBetas?[tri] ?? Complex32.zero
             let hasRobin = beta.re != 0.0 || beta.im != 0.0
-            let robinCoupling = iK * beta
+            let wallCoupling = robinCoupling(beta: beta, k: k, kImag: kImag)
             // Per local P1 basis: integral(D*basis_local) coefficients, and the
             // scalar integral(G) (the basis sums to 1, so the G*g_drv RHS uses
             // the basis-independent sum).
@@ -2133,13 +2139,13 @@ func assembleChiefRows(
             for s in 0..<sourceCount {
                 d[s][ci] = d[s][ci] + gScalar * driverNeumanns[s][tri]
             }
-            // LHS columns: D coefficient, minus the Robin fold -G*(iK*beta)/3 per
+            // LHS columns: D coefficient, minus the Robin fold G*wallCoupling/3 per
             // P1 column (same sign as the boundary operator fold).
             for i in 0..<3 {
                 let col = geom.p1Dof(tri, i)
                 var term = dCoeff[i]
                 if hasRobin {
-                    term = term - (gScalar * robinCoupling) * third
+                    term = term - (gScalar * wallCoupling) * third
                 }
                 c[ci * n + col] = c[ci * n + col] + term
             }
@@ -3196,7 +3202,6 @@ func applyDuffyCorrectionsCPU(
     var rhsIm = arrays.rhsIm
     var triplets: [Int64: (Double, Double)] = [:]
     triplets.reserveCapacity(pairList.plan.total * 3)
-    let iK = Complex32(re: -kImag, im: k)
 
     for pair in pairList.pairs {
         let regular = regularPairBlocks(
@@ -3217,7 +3222,7 @@ func applyDuffyCorrectionsCPU(
         )
         let gTrial = neumann[pair.trial]
         let betaTrial = robinBetas?[pair.trial] ?? Complex32.zero
-        let robinCoupling = iK * betaTrial
+        let wallCoupling = robinCoupling(beta: betaTrial, k: k, kImag: kImag)
         let hasRobin = betaTrial.re != 0.0 || betaTrial.im != 0.0
 
         for i in 0..<3 {
@@ -3233,7 +3238,7 @@ func applyDuffyCorrectionsCPU(
                 let col = geom.p1Dof(pair.trial, j)
                 var delta = (singular.dlp[i * 3 + j] - regular.dlp[i * 3 + j]) * rowWeight
                 if hasRobin {
-                    delta = delta - ((slpDelta * robinCoupling) * Float(1.0 / 3.0))
+                    delta = delta - ((slpDelta * wallCoupling) * Float(1.0 / 3.0))
                 }
                 let key = Int64(row) + Int64(col) * Int64(n)
                 let current = triplets[key] ?? (0.0, 0.0)
@@ -3297,7 +3302,6 @@ func applyNearFieldCorrectionsCPU(
     var correctedExtra = extraRhs
     var triplets: [Int64: (Double, Double)] = [:]
     triplets.reserveCapacity(pairList.pairs.count * 9)
-    let iK = Complex32(re: -kImag, im: k)
 
     for pair in pairList.pairs {
         let regular = regularPairBlocks(
@@ -3321,7 +3325,7 @@ func applyNearFieldCorrectionsCPU(
         )
         let gTrial = neumann[pair.trial]
         let betaTrial = robinBetas?[pair.trial] ?? Complex32.zero
-        let robinCoupling = iK * betaTrial
+        let wallCoupling = robinCoupling(beta: betaTrial, k: k, kImag: kImag)
         let hasRobin = betaTrial.re != 0.0 || betaTrial.im != 0.0
 
         for i in 0..<3 {
@@ -3345,7 +3349,7 @@ func applyNearFieldCorrectionsCPU(
                 var delta = (subdivided.dlp[i * 3 + j] - regular.dlp[i * 3 + j])
                     * rowWeight
                 if hasRobin {
-                    delta = delta - ((slpDelta * robinCoupling) * Float(1.0 / 3.0))
+                    delta = delta - ((slpDelta * wallCoupling) * Float(1.0 / 3.0))
                 }
                 let key = Int64(row) + Int64(col) * Int64(n)
                 let current = triplets[key] ?? (0.0, 0.0)
@@ -3509,13 +3513,12 @@ func applyDuffyCorrections(
         var rhsIm = arrays.rhsIm
         var triplets: [Int64: (Double, Double)] = [:]
         triplets.reserveCapacity(pairList.plan.total * 3)
-        let iK = Complex32(re: -kImag, im: k)
 
         for pairIndex in pairList.pairs.indices {
             let pair = pairList.pairs[pairIndex]
             let gTrial = neumann[pair.trial]
             let betaTrial = robinBetas?[pair.trial] ?? Complex32.zero
-            let robinCoupling = iK * betaTrial
+            let wallCoupling = robinCoupling(beta: betaTrial, k: k, kImag: kImag)
             let hasRobin = betaTrial.re != 0.0 || betaTrial.im != 0.0
             for i in 0..<3 {
                 let row = geom.p1Dof(pair.test, i)
@@ -3537,7 +3540,7 @@ func applyDuffyCorrections(
                         im: blocks.dlpIm[deltaIndex]
                     )
                     if hasRobin {
-                        delta = delta - ((slpDelta * robinCoupling) * Float(1.0 / 3.0))
+                        delta = delta - ((slpDelta * wallCoupling) * Float(1.0 / 3.0))
                     }
                     delta = delta * rowWeight
                     let key = Int64(row) + Int64(col) * Int64(n)
@@ -3919,8 +3922,8 @@ kernel void assemble_matrix_regular(
             if (params.hasRobin != 0) {
                 float2 beta = float2(robinBetaRe[trialTri], robinBetaIm[trialTri]);
                 if (beta.x != 0.0f || beta.y != 0.0f) {
-                    float2 iK = float2(-params.kImag, params.k);
-                    float2 robinFactor = c_mul(iK, beta) * (-0.33333333333333333f);
+                    float2 minusIK = float2(params.kImag, -params.k);
+                    float2 robinFactor = c_mul(minusIK, beta) * (-0.33333333333333333f);
                     float2 slp = regular_slp_entry(
                         px, py, pz, triangles, areas, params.nTriangles,
                         testTri, trialTri, testLocal, SYMMETRY_PLANE,
@@ -4158,8 +4161,8 @@ kernel void assemble_pair_blocks_regular(
     }
 
     if (pairHasRobin) {
-        float2 iK = float2(-params.kImag, params.k);
-        float2 robinFactor = c_mul(iK, beta) * (-0.33333333333333333f);
+        float2 minusIK = float2(params.kImag, -params.k);
+        float2 robinFactor = c_mul(minusIK, beta) * (-0.33333333333333333f);
         float2 slpValues[3] = { localSlp0, localSlp1, localSlp2 };
         float2 localDlp[9] = {
             localDlp00,
@@ -4351,8 +4354,8 @@ kernel void assemble_matrix_pair_atomic(
     }
 
     if (pairHasRobin) {
-        float2 iK = float2(-params.kImag, params.k);
-        float2 robinFactor = c_mul(iK, beta) * (-0.33333333333333333f);
+        float2 minusIK = float2(params.kImag, -params.k);
+        float2 robinFactor = c_mul(minusIK, beta) * (-0.33333333333333333f);
         for (int i = 0; i < 3; ++i) {
             float2 contrib = c_mul(robinFactor, slp[i]);
             for (int j = 0; j < 3; ++j) {
@@ -7113,13 +7116,12 @@ final class ResidentMetalContext {
         var rhsIm = arrays.rhsIm
         var matrixDeltaRe = Array(repeating: 0.0, count: duffyReductionPlan.matrixIndices.count)
         var matrixDeltaIm = Array(repeating: 0.0, count: duffyReductionPlan.matrixIndices.count)
-        let iK = Complex32(re: -kImag, im: k)
 
         for pairIndex in 0..<pairCount {
             let trialTri = duffyReductionPlan.pairTrialTriangles[pairIndex]
             let gTrial = neumann[trialTri]
             let betaTrial = robinBetas?[trialTri] ?? Complex32.zero
-            let robinCoupling = iK * betaTrial
+            let wallCoupling = robinCoupling(beta: betaTrial, k: k, kImag: kImag)
             let hasRobin = betaTrial.re != 0.0 || betaTrial.im != 0.0
             for i in 0..<3 {
                 let slpIndex = pairIndex + i * pairCount
@@ -7141,7 +7143,7 @@ final class ResidentMetalContext {
                         im: blocks.dlpIm[deltaIndex]
                     )
                     if hasRobin {
-                        delta = delta - ((slpDelta * robinCoupling) * Float(1.0 / 3.0))
+                        delta = delta - ((slpDelta * wallCoupling) * Float(1.0 / 3.0))
                     }
                     delta = delta * rowWeight
                     matrixDeltaRe[slot] += Double(delta.re)
