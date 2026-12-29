@@ -23,6 +23,7 @@ from hornlab_metal_bem._constants import SPEED_OF_SOUND
 from hornlab_metal_bem.mesh import LoadedMesh, make_pure_grid
 from hornlab_metal_bem.result import MeshInfo
 from native_helper_guard import require_fresh_native_helper
+from tests.test_complex_robin_gpu_parity import _complex_rel_l2
 
 RADIUS = 0.10
 RHO = 1.2041
@@ -156,10 +157,6 @@ def series_solution(frequency_hz, beta, *, sign=-1.0, both_caps=False,
     return field, drive, absorbed, radiated
 
 
-def _relative(actual, expected):
-    return float(np.linalg.norm(actual - expected) / np.linalg.norm(expected))
-
-
 def _config(beta, *, angles=_ANGLES, **overrides):
     points = _points(angles=angles)
     settings = dict(
@@ -227,13 +224,13 @@ def test_lossy_wall_matches_series_solution(case, beta):
     for row, frequency in zip(result.pressure_complex, FREQUENCIES):
         physical = series_solution(frequency, beta, both_caps=both, angles=angles)[0]
         reversed_ = series_solution(frequency, beta, sign=1.0, both_caps=both, angles=angles)[0]
-        error = _relative(row.ravel(), physical)
+        error = _complex_rel_l2(row.ravel(), physical)
         # 'optimized' and 'parity' leave out the near corrections by design: a
         # RIGID sphere on this mesh is 4.5% off there (1.8% when corrected), and
         # both shrink with refinement.
         limit = 0.06 if case in ("optimized", "parity") else 0.04
         assert error < limit, f"{frequency} Hz: {error:.3f} from the series solution"
-        assert _relative(row.ravel(), reversed_) > 0.15
+        assert _complex_rel_l2(row.ravel(), reversed_) > 0.15
 
 
 @pytest.mark.slow
@@ -252,7 +249,7 @@ def test_lossy_wall_sign_for_each_assembly_kernel(monkeypatch, variable, value):
     monkeypatch.setenv(f"HORNLAB_METAL_BEM_NATIVE_{variable}", value)
     result = metal_bem.solve_frequencies(_zone_sphere(), FREQUENCIES, _config(1.0))
     for row, frequency in zip(result.pressure_complex, FREQUENCIES):
-        assert _relative(row.ravel(), series_solution(frequency, 1.0)[0]) < 0.04
+        assert _complex_rel_l2(row.ravel(), series_solution(frequency, 1.0)[0]) < 0.04
 
 
 @pytest.mark.slow

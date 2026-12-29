@@ -280,9 +280,9 @@ def test_chief_radiated_power_falls_with_beta_at_interior_mode():
     absorbing wall must radiate less.
 
     Total radiated power is the quantity that has to fall. The pressure at one
-    point does not: the series solution of this sphere (test_robin_passivity)
-    has the on-axis level RISE by 0.6% from beta = 0 to 0.2 here, and fall only
-    for the reversed, emitting wall."""
+    point does not: on this sphere the on-axis level rises slightly from
+    beta = 0 to 0.2, in the series solution (test_robin_passivity) as well, and
+    falls only for the reversed, emitting wall."""
     status = discover_native_runtime(run_smoke_test=True)
     if not status.available:
         pytest.skip(
@@ -313,5 +313,5 @@ def test_chief_radiated_power_falls_with_beta_at_interior_mode():
         powers.append(float(result.radiated_power_sphere_w[0]))
 
     assert np.all(np.diff(powers) < 0.0), powers
-    # The series solution loses 2.0% of the radiated power by beta = 0.2.
+    # The series solution loses about 2% of the radiated power by beta = 0.2.
     assert 0.96 < powers[-1] / powers[0] < 0.99, powers
