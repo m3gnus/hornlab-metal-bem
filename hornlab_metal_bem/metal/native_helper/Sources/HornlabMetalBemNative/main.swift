@@ -1783,9 +1783,15 @@ func robinBetasByTriangle(geom: Geometry, casePayload: [String: Any]) throws -> 
 /// with v_n = -p/Zs, and dp/dn = i*omega*rho*v_n gives c = -i*k*beta, so
 /// Re(beta) > 0 absorbs. The Metal kernels spell the same factor as
 /// c_mul(minusIK, beta).
+///
+/// Changing this condition must also change robinWallCondition (Python refuses
+/// a helper that reports another one) and assemblyMetallibMarkerKernel.
 func robinCoupling(beta: Complex32, k: Float, kImag: Float) -> Complex32 {
     return Complex32(re: kImag, im: -k) * beta
 }
+
+/// The wall condition this helper solves, reported with every Robin case.
+let robinWallCondition = "dp/dn=-i*k*beta*p"
 
 func neumannWithRobin(
     geom: Geometry,
@@ -3881,6 +3887,9 @@ inline float2 regular_slp_entry(
     return acc;
 }
 
+// Marks this source's revision; see assemblyMetallibMarkerKernel.
+kernel void assembly_library_absorbing_walls() {}
+
 kernel void assemble_matrix_regular(
     device float *outRe [[buffer(0)]],
     device float *outIm [[buffer(1)]],
@@ -4967,14 +4976,12 @@ func assemblyMetallibCandidateURLs() -> [URL] {
     return unique
 }
 
-/// A kernel whose name changes whenever a kernel's buffer layout does. A
-/// precompiled metallib is not rebuilt when the Metal toolchain is missing, so
-/// an old one can outlive the source; one without this kernel predates the
-/// current layouts and is skipped for the embedded source. (The multi-source
-/// Burton-Miller kernel reads a source count at buffer 16; the previous one
-/// would read only the first source's q and leave the other RHS columns
-/// without their far field.)
-let assemblyMetallibMarkerKernel = "assemble_bm_pair_atomic_multisource"
+/// An empty kernel whose name changes whenever a kernel's buffer layout or its
+/// physics does. A precompiled metallib is not rebuilt when the Metal toolchain
+/// is missing, so an old one can outlive the source; one without this kernel is
+/// skipped for the embedded source. (Metallibs from before the current name give
+/// lossy walls the wrong sign, or solve only the first Burton-Miller source.)
+let assemblyMetallibMarkerKernel = "assembly_library_absorbing_walls"
 
 func makeAssemblyLibrary(device: MTLDevice) throws -> AssemblyLibrary {
     for url in assemblyMetallibCandidateURLs()
@@ -5730,7 +5737,7 @@ final class ResidentMetalPipelineCache: @unchecked Sendable {
         )
         let bmPairFunction = try residentKernelFunction(
             library: libraryLoad.library,
-            name: assemblyMetallibMarkerKernel,
+            name: "assemble_bm_pair_atomic_multisource",
             symmetryPlaneCode: symmetryPlaneCode
         )
         let rhsFunction = try residentKernelFunction(
@@ -10603,6 +10610,7 @@ func assembleSolveEvaluateStandardNeumannBatch(
         }
         if robinBetas != nil {
             caseResult["robin_boundary"] = true
+            caseResult["robin_wall_condition"] = robinWallCondition
             if apertureCoupling == nil {
                 caseResult["field_uses_total_neumann"] = true
             }

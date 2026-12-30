@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+import importlib.util
 import json
 from pathlib import Path
+import re
 import subprocess
 import sys
 from types import SimpleNamespace
@@ -21,6 +23,13 @@ from hornlab_metal_bem.metal.geometry import MetalGeometryError
 from hornlab_metal_bem.metal.geometry import validate_native_symmetry_plane
 from native_helper_guard import require_fresh_native_helper
 from hornlab_metal_bem.validation.native_symmetry import orbit_reduce_matrix_rhs
+
+_spec = importlib.util.spec_from_file_location(
+    "build_metal_native_release",
+    Path(__file__).parents[1] / "scripts" / "build_metal_native_release.py",
+)
+build_metal_native_release = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(build_metal_native_release)
 
 
 def test_compiled_helper_refuses_unknown_session_formulation(tmp_path):
@@ -972,16 +981,67 @@ def test_dense_solve_field_result_requires_complex_k_ack(tmp_path):
         )
 
 
-def test_dense_solve_field_result_requires_robin_ack(tmp_path):
+@pytest.mark.parametrize("reported", [
+    {},  # predates impedance_sources
+    {"robin_boundary": True},  # solves lossy walls with the emitting sign
+    {"robin_boundary": True, "robin_wall_condition": "dp/dn=+i*k*beta*p"},
+])
+def test_dense_solve_field_result_refuses_an_outdated_wall_condition(tmp_path, reported):
     fake_self = SimpleNamespace(info=SimpleNamespace(work_dir=tmp_path))
+    case = {**_minimal_dense_solve_field_case(), **reported}
 
-    with pytest.raises(RuntimeError, match="helper.*Robin"):
+    with pytest.raises(RuntimeError, match="helper.*lossy walls.*Rebuild"):
         MetalNativeStandardSession._dense_solve_field_result(
-            fake_self,
-            _minimal_dense_solve_field_case(),
-            {},
-            expect_robin=True,
+            fake_self, case, {}, expect_robin=True
         )
+    # A solve without lossy walls is right with either helper.
+    MetalNativeStandardSession._dense_solve_field_result(fake_self, case, {})
+
+
+def test_helper_source_reports_the_expected_wall_condition_and_library_marker():
+    text = build_metal_native_release.MAIN_SWIFT.read_text(encoding="utf-8")
+    assert f'let robinWallCondition = "{native._ROBIN_WALL_CONDITION}"' in text
+    marker = re.search(r'let assemblyMetallibMarkerKernel = "(\w+)"', text).group(1)
+    source = build_metal_native_release._embedded_metal_source()
+    assert source.count(f"kernel void {marker}(") == 1
+
+
+@pytest.mark.parametrize("current", [True, False])
+def test_helper_skips_a_precompiled_library_without_the_marker(
+    tmp_path, monkeypatch, current
+):
+    require_fresh_native_helper()
+    source = build_metal_native_release._embedded_metal_source()
+    if not current:
+        source = source.replace("assembly_library_absorbing_walls", "older_marker")
+    library = tmp_path / "regular_assembly.metallib"
+    monkeypatch.setattr(build_metal_native_release, "RESOURCE_DIR", tmp_path)
+    monkeypatch.setattr(build_metal_native_release, "METALLIB", library)
+    monkeypatch.setattr(build_metal_native_release, "_embedded_metal_source", lambda: source)
+    try:
+        build_metal_native_release._build_metallib()
+    except (RuntimeError, subprocess.CalledProcessError) as exc:
+        pytest.skip(f"Metal toolchain unavailable: {exc}")
+
+    monkeypatch.setenv("HORNLAB_METAL_BEM_METALLIB", str(library))
+    with MetalNativeStandardSession.create_session(
+        geometry_buffers=_tiny_robin_geometry_buffers(),
+        work_dir=tmp_path / "session",
+        session_id="marker-test",
+    ) as session:
+        solved = session.assemble_solve_evaluate_standard_neumann_batch(
+            np.array([172.0]),
+            np.array([3.15], dtype=np.float32),
+            np.array([[1.0, 0.0, 0.0]], dtype=np.complex64),
+            np.array([[0.0, 0.0, 0.7]], dtype=np.float32),
+            operation_id="marker",
+            source_tags=[2],
+            impedance_source_tag=2,
+        )
+    used = solved[0].diagnostics["batch"]["resident_context_metal_library_source"]
+    # The build tree or package may hold another current library.
+    path = solved[0].diagnostics["batch"].get("resident_context_metal_library_path")
+    assert (used, path) == ("metallib", str(library)) if current else path != str(library)
 
 
 @pytest.mark.parametrize("streaming", [False, True])

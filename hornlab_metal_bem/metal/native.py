@@ -30,6 +30,8 @@ _DEFAULT_NATIVE_ENTRYPOINT = "HornlabMetalBemNative.swift"
 _DEFAULT_NATIVE_PACKAGE_DIR = "native_helper"
 _DEFAULT_NATIVE_BINARY_NAME = "HornlabMetalBemNative"
 _DEFAULT_SMOKE_TIMEOUT_S = 20.0
+# Must equal robinWallCondition in main.swift.
+_ROBIN_WALL_CONDITION = "dp/dn=-i*k*beta*p"
 _NATIVE_PROCESS_KILL_TIMEOUT_S = 1.0
 _NATIVE_HELPER_BUILD_REQUIRED = (
     "Native helper executable not found. Build the native helper with "
@@ -1483,10 +1485,16 @@ class MetalNativeStandardSession:
                 "hornlab_metal_bem/metal/native_helper or unset "
                 "HORNLAB_METAL_BEM_NATIVE."
             )
-        if expect_robin and diagnostics.get("robin_boundary") is not True:
+        if (
+            expect_robin
+            and diagnostics.get("robin_wall_condition") != _ROBIN_WALL_CONDITION
+        ):
             raise RuntimeError(
-                "native helper acknowledged no Robin boundary support; the "
-                "helper binary predates impedance_sources. Rebuild with "
+                "native helper is out of date for lossy walls "
+                "(impedance_sources): it reported wall condition "
+                f"{diagnostics.get('robin_wall_condition')!r}, expected "
+                f"{_ROBIN_WALL_CONDITION!r}. Older helpers ignore lossy walls or "
+                "make them emit sound instead of absorbing it. Rebuild with "
                 "`swift build -c release` in "
                 "hornlab_metal_bem/metal/native_helper or unset "
                 "HORNLAB_METAL_BEM_NATIVE."
@@ -2437,6 +2445,7 @@ def _native_case_diagnostics(
         "field_k_real_f32",
         "complex_k",
         "robin_boundary",
+        "robin_wall_condition",
         "field_uses_total_neumann",
         "coupled_ib",
         "aperture_tag",

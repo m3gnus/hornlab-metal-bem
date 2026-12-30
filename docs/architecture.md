@@ -293,8 +293,8 @@ path plus CPU Duffy singular corrections remains available via assembly mode
 `reference` as the numerical cross-check, and `parity` mode compares the
 regular-only Metal and reference assemblies for the same experimental
 parameters. Python also fails fast if the helper result diagnostics do not
-acknowledge the experimental `complex_k` or `robin_boundary` fields that were
-sent.
+acknowledge the experimental `complex_k` field or report the expected
+`robin_wall_condition` for the fields that were sent.
 
 When `on_frequency_result` is unset, `sweep.py` sends the full frequency batch
 and may request a single batched field output. When `on_frequency_result` is
@@ -428,8 +428,9 @@ assembly/solve overlap when those modes are selected. Explicit assembly mode
 corrections. The helper reports the per-case flags in native diagnostics:
 `complex_k`, `assembly_k_imag_f32`, `robin_boundary`, and
 `field_uses_total_neumann`.
-Python requires the `complex_k` / `robin_boundary` acknowledgements whenever it
-sent the corresponding inputs and fails loudly if a stale helper omits them.
+Python requires the `complex_k` acknowledgement and the expected
+`robin_wall_condition` whenever it sent the corresponding inputs and fails
+loudly if a stale helper omits them.
 The existing `dense_solve_rcond` and `dense_solve_condition_1norm` diagnostics
 remain available and should be used to confirm that complex-k suppresses
 interior-resonance conditioning spikes.

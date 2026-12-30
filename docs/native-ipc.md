@@ -23,9 +23,10 @@ assembly, dense solve, and exterior field evaluation for package-owned native
 Metal execution. The production combined solve operation also accepts
 experimental per-case extensions for complex-k assembly and Robin admittance;
 these keep the same schema. Older helpers ignore the fields, so the Python
-layer requires the `complex_k` / `robin_boundary` acknowledgement diagnostics
-whenever it sent the corresponding inputs and fails loudly instead of silently
-solving the wrong physics.
+layer requires the `complex_k` acknowledgement and the expected
+`robin_wall_condition` whenever it sent the corresponding inputs and fails loudly
+instead of silently solving the wrong physics. Helpers without
+`robin_wall_condition` predate it and gave lossy walls the wrong sign.
 
 ## Manifest and Binary Rules
 
@@ -156,7 +157,8 @@ final batch manifest after the process exits.
   when the helper provides them. Complex scalars use `[real, imag]`; complex
   maps use stringified integer tags mapped to `[real, imag]`.
 - Experimental case diagnostics may include `complex_k`,
-  `assembly_k_imag_f32`, `field_k_real_f32`, `robin_boundary`, and
+  `assembly_k_imag_f32`, `field_k_real_f32`, `robin_boundary`,
+  `robin_wall_condition`, and
   `field_uses_total_neumann`. Dense-solve diagnostics include
   `dense_solve_rcond` and, when finite, `dense_solve_condition_1norm`.
 
