@@ -998,12 +998,16 @@ def test_dense_solve_field_result_refuses_an_outdated_wall_condition(tmp_path, r
     MetalNativeStandardSession._dense_solve_field_result(fake_self, case, {})
 
 
+def _library_marker() -> str:
+    text = build_metal_native_release.MAIN_SWIFT.read_text(encoding="utf-8")
+    return re.search(r'let assemblyMetallibMarkerKernel = "(\w+)"', text).group(1)
+
+
 def test_helper_source_reports_the_expected_wall_condition_and_library_marker():
     text = build_metal_native_release.MAIN_SWIFT.read_text(encoding="utf-8")
     assert f'let robinWallCondition = "{native._ROBIN_WALL_CONDITION}"' in text
-    marker = re.search(r'let assemblyMetallibMarkerKernel = "(\w+)"', text).group(1)
     source = build_metal_native_release._embedded_metal_source()
-    assert source.count(f"kernel void {marker}(") == 1
+    assert source.count(f"kernel void {_library_marker()}(") == 1
 
 
 @pytest.mark.parametrize("current", [True, False])
@@ -1013,7 +1017,7 @@ def test_helper_skips_a_precompiled_library_without_the_marker(
     require_fresh_native_helper()
     source = build_metal_native_release._embedded_metal_source()
     if not current:
-        source = source.replace("assembly_library_absorbing_walls", "older_marker")
+        source = source.replace(_library_marker(), "older_marker")
     library = tmp_path / "regular_assembly.metallib"
     monkeypatch.setattr(build_metal_native_release, "RESOURCE_DIR", tmp_path)
     monkeypatch.setattr(build_metal_native_release, "METALLIB", library)

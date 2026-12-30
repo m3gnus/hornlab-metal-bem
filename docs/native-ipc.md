@@ -26,7 +26,7 @@ these keep the same schema. Older helpers ignore the fields, so the Python
 layer requires the `complex_k` acknowledgement and the expected
 `robin_wall_condition` whenever it sent the corresponding inputs and fails loudly
 instead of silently solving the wrong physics. Helpers without
-`robin_wall_condition` predate it and gave lossy walls the wrong sign.
+`robin_wall_condition` may give lossy walls the wrong sign.
 
 ## Manifest and Binary Rules
 

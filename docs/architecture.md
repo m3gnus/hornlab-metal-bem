@@ -426,8 +426,8 @@ pair-atomic regular assembly, GPU Duffy delta blocks, and pipelined
 assembly/solve overlap when those modes are selected. Explicit assembly mode
 `reference` still uses Swift reference quadrature plus CPU Duffy singular
 corrections. The helper reports the per-case flags in native diagnostics:
-`complex_k`, `assembly_k_imag_f32`, `robin_boundary`, and
-`field_uses_total_neumann`.
+`complex_k`, `assembly_k_imag_f32`, `robin_boundary`,
+`robin_wall_condition`, and `field_uses_total_neumann`.
 Python requires the `complex_k` acknowledgement and the expected
 `robin_wall_condition` whenever it sent the corresponding inputs and fails
 loudly if a stale helper omits them.
